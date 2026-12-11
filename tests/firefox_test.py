@@ -19,7 +19,7 @@ HTML = r'''<!doctype html><html><body><main></main><script>
 window.ytcfg={data_:{INNERTUBE_API_KEY:'fake',INNERTUBE_CONTEXT:{client:{}},SESSION_INDEX:2,DELEGATED_SESSION_ID:'brand'}};
 document.cookie='SAPISID=fake; path=/';
 window.resetFixture = mode => {
-  window.fixtureMode=mode;window.requestsSeen=[];window.aborts=0;
+  window.fixtureMode=mode;window.requestsSeen=[];window.aborts=0;window.sortOrder=1;
   window.backend=[{id:'a',percent:90},{id:'b',percent:10},{id:'c',percent:100}];
   document.querySelector('main').innerHTML='';
   for(const v of backend){
@@ -37,6 +37,10 @@ window.resetFixture = mode => {
     document.querySelector('main').appendChild(row);
   }
 };
+window.sortMetadata=()=>({sortFilterSubMenuRenderer:{subMenuItems:[1,2].map(playlistVideoOrder=>({
+  title:playlistVideoOrder===2?'Date added (oldest)':'Date added (newest)',selected:playlistVideoOrder===sortOrder,
+  serviceEndpoint:{playlistEditEndpoint:{actions:[{action:'ACTION_SET_PLAYLIST_VIDEO_ORDER',playlistVideoOrder}]}}
+}))}});
 window.fetch=async (url,options)=>{
   const body=JSON.parse(options.body);requestsSeen.push({url,headers:options.headers,body});
   if(options.headers['X-Goog-AuthUser']!=='2'||options.headers['X-Goog-PageId']!=='brand')return new Response('{}',{status:403});
@@ -44,14 +48,17 @@ window.fetch=async (url,options)=>{
   if(url.includes('edit_playlist')){
     if(fixtureMode==='stall')return new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>{aborts++;reject(new DOMException('Aborted','AbortError'))}));
     if(fixtureMode==='failEdit')return new Response('{"status":"STATUS_FAILED"}');
+    const sort=body.actions.find(a=>a.action==='ACTION_SET_PLAYLIST_VIDEO_ORDER');
+    if(sort){sortOrder=sort.playlistVideoOrder;return new Response(JSON.stringify({status:'STATUS_SUCCEEDED',...sortMetadata()}))}
     const ids=body.actions.map(a=>a.setVideoId);backend=backend.filter(v=>!ids.includes(v.id));
     return new Response('{"status":"STATUS_SUCCEEDED"}');
   }
-  const offset=Number(body.continuation||0), videos=backend.slice(offset,offset+1);
+  const ordered=sortOrder===1?backend.slice().reverse():backend;
+  const offset=Number(body.continuation||0), videos=ordered.slice(offset,offset+1);
   const items=videos.map(v=>({playlistVideoRenderer:{setVideoId:v.id,videoId:v.id,thumbnailOverlays:[{thumbnailOverlayResumePlaybackRenderer:{percentDurationWatched:v.percent}}]}}));
   const continuations=offset+1<backend.length?[{nextContinuationData:{continuation:String(offset+1)}}]:[];
   const response=body.continuation?{continuationContents:{playlistVideoListContinuation:{contents:items,continuations}}}:{contents:{playlistVideoListRenderer:{contents:items,continuations}}};
-  return new Response(JSON.stringify(response));
+  Object.assign(response,sortMetadata());return new Response(JSON.stringify(response));
 };
 resetFixture('normal');
 </script></body></html>'''.encode()
@@ -73,6 +80,10 @@ document.documentElement.setAttribute('data-probe-loaded', 'yes');
   results.push('filtered API run, pagination, account headers and final verification');
   assert(document.querySelectorAll('ytd-playlist-video-renderer').length===3,'no private-model mutation');
   results.push('YouTube DOM left owned by YouTube; explicit refresh available');
+  page.resetFixture('normal');assert(engine.start(0,{oldestCount:2}).accepted,'oldest start accepted');await engine.task;
+  assert(engine.state.phase==='done' && engine.state.count===2,'oldest run: '+JSON.stringify(engine.state));
+  assert(page.sortOrder===2 && page.backend.length===1 && page.backend[0].id==='c','forced oldest-first and ignored watch progress');
+  results.push('oldest-count API run forces and verifies oldest-first order before exact selection');
   await wait(100);
   const saved=await browser.storage.local.get('cleanerLastRun');
   assert(saved.cleanerLastRun.state.phase==='done','diagnostics persisted');

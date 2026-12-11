@@ -2,24 +2,31 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const C = require('../cleaner-core.js');
 const config = () => ({ INNERTUBE_API_KEY: 'test', INNERTUBE_CONTEXT: { client: {} }, SESSION_INDEX: 2, DELEGATED_SESSION_ID: 'brand' });
-function response(videos, token = null, continuation = false) {
+function response(videos, token = null, continuation = false, sortOrder = null) {
   const contents = videos.map(v => ({ playlistVideoRenderer: { setVideoId: v.id, videoId: v.id,
     thumbnailOverlays: [{ thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: v.percent || 0 } }] } }));
   if (token) contents.push({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
-  return continuation ? { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: contents } }] }
+  const result = continuation ? { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: contents } }] }
     : { contents: { playlistVideoListRenderer: { contents } } };
+  if (sortOrder != null) result.sortFilterSubMenuRenderer = { subMenuItems: [1, 2].map(playlistVideoOrder => ({
+    title: playlistVideoOrder === 2 ? 'Date added (oldest)' : 'Date added (newest)', selected: playlistVideoOrder === sortOrder,
+    serviceEndpoint: { playlistEditEndpoint: { actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder }] } }
+  })) };
+  return result;
 }
-function setup(videos = []) {
-  const events = [], calls = [], backend = videos.slice(); let url = 'https://www.youtube.com/playlist?extra=1&list=WL';
+function setup(videos = [], initialSortOrder = 2) {
+  const events = [], calls = [], backend = videos.slice(); let url = 'https://www.youtube.com/playlist?extra=1&list=WL', sortOrder = initialSortOrder;
   const cfg = config();
   const adapter = { config: () => cfg, cookies: () => 'SAPISID=test', url: () => url,
     onState: s => events.push(s), request: async (endpoint, headers, body, signal) => {
       C.check(signal); calls.push({ endpoint, headers, body });
       if (endpoint.includes('edit_playlist')) {
+        const sort = body.actions.find(a => a.action === 'ACTION_SET_PLAYLIST_VIDEO_ORDER');
+        if (sort) { sortOrder = sort.playlistVideoOrder; return { status: 'STATUS_SUCCEEDED', ...response([], null, false, sortOrder) }; }
         for (const action of body.actions) { const i = backend.findIndex(v => v.id === action.setVideoId); if (i >= 0) backend.splice(i, 1); }
         return { status: 'STATUS_SUCCEEDED' };
       }
-      return response(backend);
+      return response(sortOrder === 1 ? backend.slice().reverse() : backend, null, false, sortOrder);
     } };
   const cleaner = new C.Cleaner(adapter);
   return { cleaner, adapter, cfg, backend, calls, events, navigate: value => { url = value; } };
@@ -226,4 +233,97 @@ test('fallback excludes IDs already reconciled as removed from a partially appli
   adapter.fallback = async control => { assert.deepEqual([...control.selectedIds], ['b']); backend.length = 0; return { failed: 0 }; };
   cleaner.start(80); await cleaner.task;
   assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 1);
+});
+test('oldest mode removes exactly the first N IDs regardless of watch progress', async () => {
+  const { cleaner, backend, calls } = setup([
+    { id: 'oldest', percent: 0 }, { id: 'second-oldest', percent: 100 },
+    { id: 'newer', percent: 0 }, { id: 'newest', percent: 100 }
+  ], 1);
+  assert.equal(cleaner.start(100, { oldestCount: 2 }).accepted, true); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 2);
+  assert.equal(cleaner.state.matching, 2); assert.equal(cleaner.state.remaining, 2);
+  assert.deepEqual(backend.map(v => v.id), ['newer', 'newest']);
+  assert.deepEqual(calls[0].body.actions, [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder: C.OLDEST_ORDER }]);
+  const removal = calls.find(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO'));
+  assert.deepEqual(removal.body.actions.map(a => a.setVideoId), ['oldest', 'second-oldest']);
+});
+test('oldest mode accepts a zero watch threshold because that filter is inactive', async () => {
+  const { cleaner, backend } = setup([{ id: 'first' }, { id: 'second' }]);
+  assert.equal(cleaner.start(0, { oldestCount: 1 }).accepted, true); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.deepEqual(backend.map(v => v.id), ['second']);
+});
+test('oldest mode never falls back to watch-progress deletion after an incomplete scan', async () => {
+  const { cleaner, adapter } = setup([{ id: 'watched', percent: 100 }]);
+  const original = adapter.request;
+  let fallbackCalled = false;
+  adapter.request = async (u, ...args) => u.includes('edit_playlist') ? original(u, ...args) : Promise.reject(new Error('scan unavailable'));
+  adapter.fallback = async () => { fallbackCalled = true; return { failed: 0 }; };
+  cleaner.start(80, { oldestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.equal(cleaner.state.count, 0);
+  assert.equal(fallbackCalled, false); assert.match(cleaner.state.message, /scan unavailable/);
+});
+test('oldest selection keeps the newest 100 of a 5000-video playlist', () => {
+  const videos = Array.from({ length: 5000 }, (_, i) => ({ setVideoId: String(i), watchedPercent: i % 101 }));
+  const targets = C.selectTargets(videos, 90, 4900);
+  assert.equal(targets.length, 4900); assert.equal(targets[0].setVideoId, '0');
+  assert.equal(targets.at(-1).setVideoId, '4899');
+  assert.deepEqual(videos.filter(v => !targets.includes(v)).map(v => v.setVideoId).at(0), '4900');
+});
+test('oldest fallback deletes only the fixed selection, not newly matching watched videos', async () => {
+  const { cleaner, adapter, backend } = setup([{ id: 'first' }, { id: 'second' }, { id: 'newest', percent: 100 }]);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => {
+    if (b.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')) return { status: 'STATUS_FAILED' };
+    return original(u, h, b, s);
+  };
+  adapter.fallback = async control => {
+    assert.deepEqual([...control.selectedIds], ['first', 'second']);
+    backend.splice(0, 2); return { failed: 0 };
+  };
+  cleaner.start(0, { oldestCount: 2 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.deepEqual(backend.map(v => v.id), ['newest']);
+});
+test('sort metadata identifies the selected order without relying on localized labels', () => {
+  assert.equal(C.selectedSortOrder(response([], null, false, 2)), C.OLDEST_ORDER);
+  assert.equal(C.selectedSortOrder(response([], null, false, 1)), 1);
+  assert.equal(C.selectedSortOrder(response([])), null);
+  const conflicting = response([], null, false, 2);
+  conflicting.contents.other = { sortFilterSubMenuRenderer: response([], null, false, 1).sortFilterSubMenuRenderer };
+  assert.equal(C.selectedSortOrder(conflicting), null);
+});
+test('oldest mode verifies sorting through browse when the edit response omits metadata', async () => {
+  const { cleaner, adapter, backend } = setup([{ id: 'oldest' }, { id: 'newest' }], 1);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => {
+    const result = await original(u, h, b, s);
+    if (b.actions?.some(a => a.action === 'ACTION_SET_PLAYLIST_VIDEO_ORDER')) return { status: result.status };
+    return result;
+  };
+  cleaner.start(90, { oldestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.deepEqual(backend.map(v => v.id), ['newest']);
+});
+test('an unconfirmed oldest-first sort prevents every removal', async () => {
+  const { cleaner, adapter, backend, calls } = setup([{ id: 'newest' }, { id: 'oldest' }], 1);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => {
+    if (b.actions?.some(a => a.action === 'ACTION_SET_PLAYLIST_VIDEO_ORDER')) return { status: 'STATUS_SUCCEEDED' };
+    return original(u, h, b, s);
+  };
+  cleaner.start(90, { oldestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.match(cleaner.state.message, /Could not verify/);
+  assert.equal(calls.filter(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')).length, 0);
+  assert.equal(backend.length, 2);
+});
+test('the scan rejects sort drift even after the sort command was verified', async () => {
+  const { cleaner, adapter, backend, calls } = setup([{ id: 'oldest' }, { id: 'newest' }], 1);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => {
+    const result = await original(u, h, b, s);
+    if (b.browseId === 'VLWL') return response(backend.slice().reverse(), null, false, 1);
+    return result;
+  };
+  cleaner.start(90, { oldestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.match(cleaner.state.message, /sorting changed/);
+  assert.equal(calls.filter(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')).length, 0);
+  assert.equal(backend.length, 2);
 });

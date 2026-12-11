@@ -5,7 +5,7 @@
   const C = globalThis.WLCCore;
   const extension = typeof browser !== 'undefined' ? browser : null;
   const page = window.wrappedJSObject || window;
-  const VERSION = extension?.runtime.getManifest().version || '3.0.1-console';
+  const VERSION = extension?.runtime.getManifest().version || '3.1.0-console';
   const LAST_RUN_KEY = 'cleanerLastRun';
   let overlay = null, popupVisible = false, saving = Promise.resolve();
   const logs = [];
@@ -153,7 +153,7 @@
     onState: state => { render(state); saveRun(state); extension?.runtime.sendMessage({ type: 'state', state }).catch(() => {}); } });
   globalThis.WatchLaterCleaner = cleaner;
   let previewController = null;
-  async function estimate(threshold) {
+  async function estimate(threshold, oldestCount = null) {
     if (cleaner.state.running) throw new C.Failure('Cleaning is running.', 'busy');
     previewController?.abort();
     const preview = new C.Cleaner({ url: () => location.href, config, cookies: () => document.cookie, request });
@@ -161,7 +161,7 @@
     previewController = run.controller; preview.run = run;
     await preview.ready(run);
     const videos = await preview.scan(run);
-    return { total: videos.length, matching: videos.filter(v => v.watchedPercent >= C.percent(threshold)).length };
+    return { total: videos.length, matching: C.selectTargets(videos, C.percent(threshold), oldestCount).length };
   }
   async function diagnostics() {
     await saving.catch(() => {});
@@ -172,8 +172,8 @@
     extension.runtime.onMessage.addListener(message => {
       switch (message.command) {
         case 'status': return Promise.resolve({ ...cleaner.state });
-        case 'start': previewController?.abort(); return Promise.resolve(cleaner.start(message.threshold, { confirmDeleteAll: message.confirmDeleteAll }));
-        case 'estimate': return estimate(message.threshold);
+        case 'start': previewController?.abort(); return Promise.resolve(cleaner.start(message.threshold, { confirmDeleteAll: message.confirmDeleteAll, oldestCount: message.oldestCount }));
+        case 'estimate': return estimate(message.threshold, message.oldestCount);
         case 'stop': return cleaner.stop();
         case 'getLogs': return diagnostics();
         case 'setPopupVisible':

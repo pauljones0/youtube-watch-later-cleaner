@@ -5,17 +5,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   let tab = null, state = null, mode = 'loading', busy = false, sequence = 0, previewSequence = 0, previewTimer;
   let eventVersion = 0, commandEpoch = 0, settingsWarning = false, deleteAllArmed = false;
   const DEFAULT_THRESHOLD = C.DEFAULT_THRESHOLD ?? 90;
-  let settings = { sliderThreshold: DEFAULT_THRESHOLD, advancedOpen: false };
+  let settings = { sliderThreshold: DEFAULT_THRESHOLD, advancedOpen: false, cleanupMode: 'watched', oldestCount: 100 };
   const setStatus = (text, kind = '') => { status.textContent = text; status.className = `status-bar ${kind}`; };
-  function settingsUI() {
+  function settingsUI(syncOldestCount = true) {
+    const oldest = settings.cleanupMode === 'oldest';
+    $('cleanupMode').value = settings.cleanupMode;
     $('progressThreshold').value = settings.sliderThreshold;
     $('progressThresholdValue').textContent = `${settings.sliderThreshold}%`;
+    if (syncOldestCount) $('oldestCount').value = settings.oldestCount;
+    $('watchFilter').classList.toggle('hidden', oldest);
+    $('oldestFilter').classList.toggle('hidden', !oldest);
     $('advancedPanel').classList.toggle('hidden', !settings.advancedOpen);
     $('advancedToggle').classList.toggle('expanded', settings.advancedOpen);
     $('advancedToggle').setAttribute('aria-expanded', String(settings.advancedOpen));
-    $('advancedHelp').textContent = settings.sliderThreshold > 0
-      ? `Only videos watched at least ${settings.sliderThreshold}% will be removed, even when this panel is closed.`
-      : 'All videos will be removed. Starting at 0% asks for confirmation first.';
+    $('advancedHelp').textContent = oldest
+      ? `Remove up to ${settings.oldestCount.toLocaleString()} videos by date added. Oldest-first sorting is applied and verified automatically.`
+      : settings.sliderThreshold > 0
+        ? `Only videos watched at least ${settings.sliderThreshold}% will be removed, even when this panel is closed.`
+        : 'All videos will be removed. Starting at 0% asks for confirmation first.';
   }
   function render(next) {
     state = next;
@@ -23,18 +30,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     action.classList.remove('hidden'); action.className = next.running ? 'state-stop' : 'state-start';
     action.textContent = next.running ? (next.phase === 'stopping' ? 'Stopping…' : 'Stop') : 'Start Cleaning';
     action.disabled = busy || next.phase === 'stopping';
+    $('cleanupMode').disabled = next.running;
     $('progressThreshold').disabled = next.running;
+    $('oldestCount').disabled = next.running;
     $('emptyState').classList.toggle('hidden', !(next.phase === 'done' && next.remaining === 0));
     const showCount = next.runId != null;
     $('progress').classList.toggle('hidden', !showCount);
     $('count').textContent = (next.count || 0).toLocaleString();
     $('progressLabel').textContent = 'API removals';
-    $('totalLabel').textContent = next.observed ? `${next.observed.toLocaleString()} UI rows removed` : next.matching != null ? `of ${next.matching.toLocaleString()} matching` : '';
+    $('totalLabel').textContent = next.observed ? `${next.observed.toLocaleString()} UI rows removed` : next.matching != null ? `of ${next.matching.toLocaleString()} selected` : '';
     $('progressBar').style.width = next.matching > 0 ? `${Math.min(100, next.count / next.matching * 100)}%` : '0%';
     $('eta').textContent = next.observed ? 'UI changes are verified before reporting completion.' : '';
     const kind = next.phase === 'error' ? 'error' : ['stopped', 'stopping'].includes(next.phase) ? 'warning' : 'success';
-    setStatus(next.runId ? next.message : `Ready. ${settings.sliderThreshold ? `Remove videos watched at least ${settings.sliderThreshold}%.` : 'Remove ALL Watch Later videos (asks for confirmation).'}`, kind);
-    if (!next.runId && settingsWarning) setStatus('Saved filter could not be loaded. Check the percentage before starting.', 'warning');
+    const ready = settings.cleanupMode === 'oldest'
+      ? `Remove up to ${settings.oldestCount.toLocaleString()} videos by date added. Oldest-first sorting is applied automatically.`
+      : settings.sliderThreshold ? `Remove videos watched at least ${settings.sliderThreshold}%.` : 'Remove ALL Watch Later videos (asks for confirmation).';
+    setStatus(next.runId ? next.message : `Ready. ${ready}`, kind);
+    if (!next.runId && settingsWarning) setStatus('Saved settings could not be loaded. Check the removal rule before starting.', 'warning');
     if (next.phase === 'done') $('reviewLink').classList.add('highlight');
     $('refreshButton').hidden = next.running || !next.runId;
   }
@@ -82,17 +94,32 @@ document.addEventListener('DOMContentLoaded', async () => {
     const requestID = ++previewSequence; clearTimeout(previewTimer);
     if (!tab || !C.isWatchLater(tab.url) || state?.running) return;
     const target = tab, threshold = settings.sliderThreshold;
-    $('advancedHelp').textContent = 'Checking the playlist… Your filter stays active when Advanced is closed.';
+    const oldest = settings.cleanupMode === 'oldest', oldestCount = oldest ? settings.oldestCount : null;
+    $('advancedHelp').textContent = 'Checking the playlist… Your removal rule stays active when Advanced is closed.';
     previewTimer = setTimeout(async () => {
       try {
-        const result = await browser.tabs.sendMessage(target.id, { command: 'estimate', threshold });
+        const result = await browser.tabs.sendMessage(target.id, { command: 'estimate', threshold, oldestCount });
         if (requestID !== previewSequence || target.id !== tab?.id || state?.running) return;
-        $('advancedHelp').textContent = `${result.matching.toLocaleString()} of ${result.total.toLocaleString()} videos currently match. The playlist is scanned again when you start.`;
+        $('advancedHelp').textContent = oldest
+          ? `${result.matching.toLocaleString()} of ${result.total.toLocaleString()} videos selected. Oldest-first sorting is applied and verified when you start.`
+          : `${result.matching.toLocaleString()} of ${result.total.toLocaleString()} videos currently match. The playlist is scanned again when you start.`;
       } catch (_) { if (requestID === previewSequence) settingsUI(); }
     }, 250);
   }
   function saveSettings() { browser.storage.local.set({ cleanerSettings: settings }).catch(error => setStatus(`Could not save settings: ${error.message}`, 'warning')); }
   $('advancedToggle').addEventListener('click', () => { settings.advancedOpen = !settings.advancedOpen; settingsUI(); saveSettings(); });
+  $('cleanupMode').addEventListener('change', () => {
+    settings.cleanupMode = $('cleanupMode').value === 'oldest' ? 'oldest' : 'watched';
+    deleteAllArmed = false;
+    settingsUI(); saveSettings(); preview();
+    if (state && !state.runId) render(state);
+  });
+  $('oldestCount').addEventListener('input', () => {
+    settings.oldestCount = C.videoCount($('oldestCount').value);
+    settingsUI(false); preview();
+    if (state && !state.runId) render(state);
+  });
+  $('oldestCount').addEventListener('change', () => { settingsUI(); saveSettings(); });
   $('progressThreshold').addEventListener('input', () => {
     settings.sliderThreshold = C.percent($('progressThreshold').value);
     settingsUI();
@@ -105,7 +132,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (mode === 'nav') { await browser.tabs.update(tab.id, { url: 'https://www.youtube.com/playlist?list=WL' }); return; }
     if (mode === 'retry') { refresh(); return; }
     if (!['start', 'stop'].includes(mode)) return;
-    if (mode === 'start' && settings.sliderThreshold === 0 && !deleteAllArmed) {
+    if (mode === 'start' && settings.cleanupMode === 'watched' && settings.sliderThreshold === 0 && !deleteAllArmed) {
       deleteAllArmed = true;
       action.textContent = 'Confirm: Delete ALL?';
       setStatus('This will remove ALL Watch Later videos. Click again to confirm, or raise the percentage to keep unwatched videos.', 'warning');
@@ -115,7 +142,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     busy = true; action.disabled = true; ++previewSequence; clearTimeout(previewTimer);
     const target = tab, command = mode, seq = sequence, epoch = ++commandEpoch;
     try {
-      const response = await browser.tabs.sendMessage(target.id, { command, threshold: settings.sliderThreshold, confirmDeleteAll: settings.sliderThreshold === 0 });
+      const response = await browser.tabs.sendMessage(target.id, { command, threshold: settings.sliderThreshold,
+        oldestCount: settings.cleanupMode === 'oldest' ? settings.oldestCount : null,
+        confirmDeleteAll: settings.cleanupMode === 'watched' && settings.sliderThreshold === 0 });
       if (seq !== sequence || target.id !== tab?.id) return;
       busy = false;
       if (!response?.accepted) {
@@ -157,8 +186,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   try {
     const stored = (await browser.storage.local.get('cleanerSettings')).cleanerSettings;
-    const rawThreshold = stored?.sliderThreshold;
-    settings = { sliderThreshold: rawThreshold == null || !Number.isFinite(Number(rawThreshold)) ? DEFAULT_THRESHOLD : C.percent(rawThreshold), advancedOpen: !!stored?.advancedOpen };
+    const rawThreshold = stored?.sliderThreshold, rawOldestCount = stored?.oldestCount;
+    settings = { sliderThreshold: rawThreshold == null || !Number.isFinite(Number(rawThreshold)) ? DEFAULT_THRESHOLD : C.percent(rawThreshold),
+      advancedOpen: !!stored?.advancedOpen, cleanupMode: stored?.cleanupMode === 'oldest' ? 'oldest' : 'watched',
+      oldestCount: rawOldestCount == null || !Number.isFinite(Number(rawOldestCount)) ? 100 : C.videoCount(rawOldestCount) };
   } catch (_) { settingsWarning = true; }
   settingsUI(); await refresh();
 });

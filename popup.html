@@ -288,11 +288,25 @@
       font-weight: 700;
     }
 
+    .advanced-select,
+    .advanced-number {
+      width: 100%;
+      padding: 8px;
+      margin-bottom: 12px;
+      border: 1px solid var(--border-focus);
+      border-radius: var(--radius);
+      background: var(--bg-base);
+      color: var(--text-primary);
+      font: 12px 'Inter', system-ui, sans-serif;
+    }
+
     .advanced-slider {
       width: 100%;
       accent-color: var(--accent);
       margin-bottom: 8px;
     }
+
+    .filter-section.hidden { display: none; }
 
     .advanced-help {
       font-size: 11px;
@@ -413,10 +427,21 @@
   <div class="advanced-tools">
     <button id="advancedToggle" class="advanced-toggle" type="button" aria-expanded="false">Advanced</button>
     <div id="advancedPanel" class="advanced-panel hidden">
-      <label for="progressThreshold" class="advanced-label">
-        Delete all videos with &gt;= <span id="progressThresholdValue" class="advanced-value">90%</span> watch progress
-      </label>
-      <input id="progressThreshold" class="advanced-slider" type="range" min="0" max="100" step="1" value="90">
+      <label for="cleanupMode" class="advanced-label">Removal rule</label>
+      <select id="cleanupMode" class="advanced-select">
+        <option value="watched">Watch progress</option>
+        <option value="oldest">Oldest videos</option>
+      </select>
+      <div id="watchFilter" class="filter-section">
+        <label for="progressThreshold" class="advanced-label">
+          Delete all videos with &gt;= <span id="progressThresholdValue" class="advanced-value">90%</span> watch progress
+        </label>
+        <input id="progressThreshold" class="advanced-slider" type="range" min="0" max="100" step="1" value="90">
+      </div>
+      <div id="oldestFilter" class="filter-section hidden">
+        <label for="oldestCount" class="advanced-label">Number of oldest videos to remove</label>
+        <input id="oldestCount" class="advanced-number" type="number" min="1" max="5000" step="1" value="100" inputmode="numeric">
+      </div>
       <div id="advancedHelp" class="advanced-help"></div>
     </div>
   </div>

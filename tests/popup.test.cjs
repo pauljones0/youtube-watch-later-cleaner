@@ -10,7 +10,7 @@ async function popup({ reject = false, threshold = 80, statusReply, stored } = {
   const context = vm.createContext({ WLCCore: C, console, navigator: {}, clearTimeout() {}, setTimeout() { return 1; },
     window: { addEventListener() {} }, document: { getElementById: element, addEventListener(event, fn) { ready = fn; } },
     browser: { storage: { local: { get: async () => storedResult, set: async () => {} } },
-      runtime: { getManifest: () => ({ version: '3.0.1' }), onMessage: { addListener(fn) { receive = fn; } } },
+      runtime: { getManifest: () => ({ version: '3.1.0' }), onMessage: { addListener(fn) { receive = fn; } } },
       tabs: { onUpdated: { addListener(fn) { refresh = () => fn(1, { status: 'complete' }); } }, onActivated: { addListener() {} },
         query: async () => [{ id: 1, url: 'https://www.youtube.com/playlist?list=WL' }],
         sendMessage: async (id, message) => {
@@ -90,4 +90,23 @@ test('new documents reset run ordering and delayed old-document events trigger a
   p.receive({ type: 'state', state: { documentId: 'doc1', revision: 99, runId: 99, running: true, phase: 'removing' } }, { tab: { id: 1 } });
   await new Promise(r => setImmediate(r));
   assert.equal(p.elements.actionButton.textContent, 'Start Cleaning');
+});
+test('saved oldest mode sends its exact count and does not trigger the 0% delete-all prompt', async () => {
+  const { elements: e, sent } = await popup({ stored: { cleanerSettings: {
+    sliderThreshold: 0, advancedOpen: true, cleanupMode: 'oldest', oldestCount: 4900
+  } } });
+  assert.equal(e.cleanupMode.value, 'oldest'); assert.equal(e.oldestCount.value, 4900);
+  await e.actionButton.listeners.click();
+  const start = sent.find(m => m.command === 'start');
+  assert.equal(start.oldestCount, 4900); assert.equal(start.confirmDeleteAll, false);
+});
+test('switching to oldest mode uses the entered count and preserves the watched setting', async () => {
+  const { elements: e, sent } = await popup({ threshold: 75 });
+  e.cleanupMode.value = 'oldest'; e.cleanupMode.listeners.change();
+  e.oldestCount.value = ''; e.oldestCount.listeners.input();
+  assert.equal(e.oldestCount.value, '');
+  e.oldestCount.value = '4900'; e.oldestCount.listeners.input();
+  await e.actionButton.listeners.click();
+  const start = sent.find(m => m.command === 'start');
+  assert.equal(start.threshold, 75); assert.equal(start.oldestCount, 4900);
 });

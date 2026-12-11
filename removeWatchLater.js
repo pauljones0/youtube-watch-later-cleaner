@@ -3,13 +3,21 @@
 (() => {
   'use strict';
   // Safe default: only mostly-watched videos are removed unless the user chooses
-  // otherwise. 0% (delete everything) is never implicit; it needs confirmation.
+  // otherwise. In watch-progress mode, 0% (delete everything) needs confirmation.
   const DEFAULT_THRESHOLD = 90;
+  const OLDEST_ORDER = 2;
   const percent = value => Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
   const watchedPercent = value => {
     const number = Number(typeof value === 'string' ? value.trim().replace(/%$/, '') : value);
     return Number.isFinite(number) ? Math.max(0, Math.min(100, number)) : 0;
   };
+  const videoCount = value => {
+    const number = Number(value);
+    return Number.isFinite(number) ? Math.max(1, Math.min(5000, Math.floor(number))) : 1;
+  };
+  function selectTargets(videos, threshold, oldestCount = null) {
+    return oldestCount == null ? videos.filter(v => v.watchedPercent >= threshold) : videos.slice(0, videoCount(oldestCount));
+  }
   const isWatchLater = value => {
     try {
       const url = new URL(value);
@@ -44,6 +52,23 @@
     if (!value || typeof value !== 'object') return;
     visit(value);
     for (const child of Object.values(value)) if (child && typeof child === 'object') walk(child, visit);
+  }
+  function selectedSortOrder(response) {
+    let selectedOrder = null, found = false, ambiguous = false;
+    walk(response, obj => {
+      const items = obj.sortFilterSubMenuRenderer?.subMenuItems;
+      if (!Array.isArray(items)) return;
+      const selected = items.filter(item => item?.selected);
+      if (selected.length !== 1) { ambiguous = true; return; }
+      const item = selected[0];
+      const endpoint = item.serviceEndpoint?.playlistEditEndpoint || item.navigationEndpoint?.playlistEditEndpoint;
+      const action = endpoint?.actions?.find(a => a?.action === 'ACTION_SET_PLAYLIST_VIDEO_ORDER');
+      const order = Number(action?.playlistVideoOrder);
+      if (!action || !Number.isFinite(order)) { ambiguous = true; return; }
+      if (found && selectedOrder !== order) ambiguous = true;
+      selectedOrder = order; found = true;
+    });
+    return found && !ambiguous ? selectedOrder : null;
   }
   function parsePage(response, continuation = false) {
     if (!response || typeof response !== 'object' || response.error) {
@@ -120,7 +145,7 @@
   class Cleaner {
     constructor(adapter) {
       this.a = adapter; this.task = null; this.run = null; this.sequence = 0;
-      this.state = { documentId: globalThis.crypto.randomUUID(), revision: 0, phase: 'idle', running: false, count: 0, observed: 0, remaining: null, total: null, matching: null, threshold: DEFAULT_THRESHOLD, message: 'Ready.' };
+      this.state = { documentId: globalThis.crypto.randomUUID(), revision: 0, phase: 'idle', running: false, count: 0, observed: 0, remaining: null, total: null, matching: null, threshold: DEFAULT_THRESHOLD, oldestCount: null, message: 'Ready.' };
     }
     emit(update) {
       this.state = { ...this.state, ...update, revision: this.state.revision + 1 };
@@ -154,10 +179,26 @@
       if (!response || response.error) throw new Failure(response?.error?.message || 'Invalid API response.', 'response');
       return response;
     }
+    async ensureOldestFirst(run) {
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const edited = await this.request(run, 'browse/edit_playlist', { playlistId: 'WL', params: 'CAFAAQ==',
+          actions: [{ action: 'ACTION_SET_PLAYLIST_VIDEO_ORDER', playlistVideoOrder: OLDEST_ORDER }] });
+        if (edited.status && edited.status !== 'STATUS_SUCCEEDED') throw new Failure('YouTube rejected oldest-first sorting.', 'sort');
+        if (selectedSortOrder(edited) === OLDEST_ORDER) return;
+        const browsed = await this.request(run, 'browse', { browseId: 'VLWL', params: 'wgYCCAA=' });
+        if (selectedSortOrder(browsed) === OLDEST_ORDER) return;
+        if (attempt < 5) await delay(350, run.controller.signal);
+      }
+      throw new Failure('Could not verify Date added (oldest) sorting. Refresh and retry; no videos were removed.', 'sort');
+    }
     async scan(run) {
       const videos = [], seenIDs = new Set(), seenTokens = new Set(); let token = null;
       for (let page = 0; page < 200; page++) {
-        const result = parsePage(await this.request(run, 'browse', token ? { continuation: token } : { browseId: 'VLWL', params: 'wgYCCAA=' }), !!token);
+        const raw = await this.request(run, 'browse', token ? { continuation: token } : { browseId: 'VLWL', params: 'wgYCCAA=' });
+        if (!token && run.oldestCount != null && selectedSortOrder(raw) !== OLDEST_ORDER) {
+          throw new Failure('Oldest-first sorting changed or could not be verified. Refresh and retry.', 'sort');
+        }
+        const result = parsePage(raw, !!token);
         for (const video of result.videos) {
           if (!seenIDs.has(video.setVideoId)) { seenIDs.add(video.setVideoId); videos.push(video); }
         }
@@ -195,14 +236,19 @@
     }
     async execute(run) {
       await this.ready(run);
+      if (run.oldestCount != null) {
+        this.emit({ phase: 'sorting', message: 'Setting and verifying Date added (oldest) sorting…' });
+        await this.ensureOldestFirst(run);
+      }
       let videos;
       try { videos = await this.scan(run); }
       catch (error) {
         this.guard(run);
         this.log('API scan failed', error.code, error.status, error.message);
+        if (run.oldestCount != null) throw error;
         return this.fallback(run);
       }
-      const targets = videos.filter(v => v.watchedPercent >= run.threshold);
+      const targets = selectTargets(videos, run.threshold, run.oldestCount);
       this.emit({ total: videos.length, remaining: videos.length, matching: targets.length, phase: 'removing', method: 'api' });
       for (let i = 0; i < targets.length; i += 100) {
         this.guard(run);
@@ -220,7 +266,7 @@
       this.emit({ phase: 'verifying', message: 'Verifying the remaining playlist…' });
       const remaining = await this.scan(run);
       const selected = new Set(targets.map(v => v.setVideoId));
-      const matching = remaining.filter(v => selected.has(v.setVideoId) || v.watchedPercent >= run.threshold).length;
+      const matching = remaining.filter(v => selected.has(v.setVideoId) || (run.oldestCount == null && v.watchedPercent >= run.threshold)).length;
       if (matching) throw new Failure(`${matching} matching videos remain. Run again to retry.`, 'partial');
       this.emit({ phase: 'done', remaining: remaining.length, message: `Done. Removed ${this.state.count}; ${remaining.length} kept.` });
     }
@@ -234,7 +280,7 @@
       this.guard(run);
       try {
         const remaining = await this.scan(run);
-        const matching = remaining.filter(v => selectedIds?.has(v.setVideoId) || v.watchedPercent >= run.threshold).length;
+        const matching = remaining.filter(v => selectedIds?.has(v.setVideoId) || (run.oldestCount == null && v.watchedPercent >= run.threshold)).length;
         run.mutationPending = false;
         this.emit({ remaining: remaining.length });
         if (!matching) {
@@ -247,13 +293,14 @@
       if (this.task) return { accepted: false, message: 'The previous run is still stopping.', state: this.state };
       if (!isWatchLater(this.a.url())) return { accepted: false, message: 'Open your Watch Later playlist first.', state: this.state };
       const normalized = percent(threshold);
-      if (normalized === 0 && !options?.confirmDeleteAll) {
+      if (normalized === 0 && options?.oldestCount == null && !options?.confirmDeleteAll) {
         return { accepted: false, message: 'Removing everything requires confirmation. Pick a watched percentage above 0% or confirm deletion of the entire list.', state: this.state };
       }
-      const run = { id: ++this.sequence, threshold: normalized, controller: new AbortController(), identity: null, mutationPending: false, removedIds: new Set() };
+      const run = { id: ++this.sequence, threshold: normalized, oldestCount: options?.oldestCount == null ? null : videoCount(options.oldestCount),
+        controller: new AbortController(), identity: null, mutationPending: false, removedIds: new Set() };
       this.run = run;
       this.emit({ runId: run.id, phase: 'scanning', running: true, count: 0, observed: 0, total: null, remaining: null,
-        matching: null, threshold: run.threshold, startedAt: Date.now(), finishedAt: null, message: 'Scanning the playlist…', method: 'api', uncertain: false });
+        matching: null, threshold: run.threshold, oldestCount: run.oldestCount, startedAt: Date.now(), finishedAt: null, message: 'Scanning the playlist…', method: 'api', uncertain: false });
       // Schedule after task is assigned, so synchronous adapter failures cannot leave a stale task.
       this.task = Promise.resolve().then(() => this.execute(run)).catch(error => {
         const stopped = run.controller.signal.aborted || error.code === 'cancelled';
@@ -271,7 +318,7 @@
       return { accepted: true, state: { ...this.state } };
     }
   }
-  const exports = { Cleaner, Failure, DEFAULT_THRESHOLD, percent, watchedPercent, isWatchLater, identity, parsePage, authHeaders, delay, check };
+  const exports = { Cleaner, Failure, DEFAULT_THRESHOLD, OLDEST_ORDER, percent, watchedPercent, videoCount, selectTargets, selectedSortOrder, isWatchLater, identity, parsePage, authHeaders, delay, check };
   if (typeof module !== 'undefined' && module.exports) module.exports = exports;
   else globalThis.WLCCore = exports;
 })();
@@ -283,7 +330,7 @@
   const C = globalThis.WLCCore;
   const extension = typeof browser !== 'undefined' ? browser : null;
   const page = window.wrappedJSObject || window;
-  const VERSION = extension?.runtime.getManifest().version || '3.0.1-console';
+  const VERSION = extension?.runtime.getManifest().version || '3.1.0-console';
   const LAST_RUN_KEY = 'cleanerLastRun';
   let overlay = null, popupVisible = false, saving = Promise.resolve();
   const logs = [];
@@ -431,7 +478,7 @@
     onState: state => { render(state); saveRun(state); extension?.runtime.sendMessage({ type: 'state', state }).catch(() => {}); } });
   globalThis.WatchLaterCleaner = cleaner;
   let previewController = null;
-  async function estimate(threshold) {
+  async function estimate(threshold, oldestCount = null) {
     if (cleaner.state.running) throw new C.Failure('Cleaning is running.', 'busy');
     previewController?.abort();
     const preview = new C.Cleaner({ url: () => location.href, config, cookies: () => document.cookie, request });
@@ -439,7 +486,7 @@
     previewController = run.controller; preview.run = run;
     await preview.ready(run);
     const videos = await preview.scan(run);
-    return { total: videos.length, matching: videos.filter(v => v.watchedPercent >= C.percent(threshold)).length };
+    return { total: videos.length, matching: C.selectTargets(videos, C.percent(threshold), oldestCount).length };
   }
   async function diagnostics() {
     await saving.catch(() => {});
@@ -450,8 +497,8 @@
     extension.runtime.onMessage.addListener(message => {
       switch (message.command) {
         case 'status': return Promise.resolve({ ...cleaner.state });
-        case 'start': previewController?.abort(); return Promise.resolve(cleaner.start(message.threshold, { confirmDeleteAll: message.confirmDeleteAll }));
-        case 'estimate': return estimate(message.threshold);
+        case 'start': previewController?.abort(); return Promise.resolve(cleaner.start(message.threshold, { confirmDeleteAll: message.confirmDeleteAll, oldestCount: message.oldestCount }));
+        case 'estimate': return estimate(message.threshold, message.oldestCount);
         case 'stop': return cleaner.stop();
         case 'getLogs': return diagnostics();
         case 'setPopupVisible':
