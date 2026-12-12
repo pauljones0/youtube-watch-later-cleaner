@@ -20,7 +20,7 @@ window.ytcfg={data_:{INNERTUBE_API_KEY:'fake',INNERTUBE_CONTEXT:{client:{}},SESS
 document.cookie='SAPISID=fake; path=/';
 window.resetFixture = mode => {
   window.fixtureMode=mode;window.requestsSeen=[];window.aborts=0;window.sortOrder=1;
-  window.backend=[{id:'a',percent:90},{id:'b',percent:10},{id:'c',percent:100}];
+  window.backend=[{id:'a',percent:90,title:'Camera Review',channel:'Tech'},{id:'b',percent:10,title:'Camera Review',channel:'Other'},{id:'c',percent:100,title:'Cooking',channel:'Tech'}];
   document.querySelector('main').innerHTML='';
   for(const v of backend){
     const row=document.createElement('ytd-playlist-video-renderer');
@@ -55,7 +55,7 @@ window.fetch=async (url,options)=>{
   }
   const ordered=sortOrder===1?backend.slice().reverse():backend;
   const offset=Number(body.continuation||0), videos=ordered.slice(offset,offset+1);
-  const items=videos.map(v=>({playlistVideoRenderer:{setVideoId:v.id,videoId:v.id,thumbnailOverlays:[{thumbnailOverlayResumePlaybackRenderer:{percentDurationWatched:v.percent}}]}}));
+  const items=videos.map(v=>({playlistVideoRenderer:{setVideoId:v.id,videoId:v.id,title:{simpleText:v.title},shortBylineText:{runs:[{text:v.channel}]},thumbnailOverlays:[{thumbnailOverlayResumePlaybackRenderer:{percentDurationWatched:v.percent}}]}}));
   const continuations=offset+1<backend.length?[{nextContinuationData:{continuation:String(offset+1)}}]:[];
   const response=body.continuation?{continuationContents:{playlistVideoListContinuation:{contents:items,continuations}}}:{contents:{playlistVideoListRenderer:{contents:items,continuations}}};
   Object.assign(response,sortMetadata());return new Response(JSON.stringify(response));
@@ -84,6 +84,14 @@ document.documentElement.setAttribute('data-probe-loaded', 'yes');
   assert(engine.state.phase==='done' && engine.state.count===2,'oldest run: '+JSON.stringify(engine.state));
   assert(page.sortOrder===2 && page.backend.length===1 && page.backend[0].id==='c','forced oldest-first and ignored watch progress');
   results.push('oldest-count API run forces and verifies oldest-first order before exact selection');
+  page.resetFixture('normal');engine.start(0,{rule:'keepNewest',keepNewestCount:2});await engine.task;
+  assert(engine.state.phase==='done' && engine.state.count===1,'keep-newest run: '+JSON.stringify(engine.state));
+  assert(page.backend.map(v=>v.id).join(',')==='b,c','keep-newest retained newest entries');
+  results.push('keep-newest removes only older overflow after verified sorting');
+  page.resetFixture('normal');engine.start(0,{rule:'match',titlePattern:'camera',channelPattern:'^tech$'});await engine.task;
+  assert(engine.state.phase==='done' && engine.state.count===1,'regex run: '+JSON.stringify(engine.state));
+  assert(page.backend.map(v=>v.id).join(',')==='b,c','title AND channel regex selection');
+  results.push('title and channel metadata support case-insensitive combined regex');
   await wait(100);
   const saved=await browser.storage.local.get('cleanerLastRun');
   assert(saved.cleanerLastRun.state.phase==='done','diagnostics persisted');

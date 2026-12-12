@@ -23,6 +23,7 @@
       --danger: #ef4444;
       --danger-dim: rgba(239, 68, 68, 0.12);
       --radius: 4px;
+      --chevron-down: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%238a8a8a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
     }
 
     body {
@@ -253,8 +254,11 @@
     button.advanced-toggle:active:not(:disabled) { transform: none; }
 
     .advanced-toggle::after {
-      content: '\25BE';
-      font-size: 10px;
+      content: '';
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      background: var(--chevron-down) center / contain no-repeat;
       transition: transform 0.15s ease;
     }
 
@@ -289,7 +293,8 @@
     }
 
     .advanced-select,
-    .advanced-number {
+    .advanced-number,
+    .advanced-text {
       width: 100%;
       padding: 8px;
       margin-bottom: 12px;
@@ -298,6 +303,81 @@
       background: var(--bg-base);
       color: var(--text-primary);
       font: 12px 'Inter', system-ui, sans-serif;
+    }
+
+    .advanced-select {
+      appearance: none;
+      padding-right: 32px;
+      background-image: var(--chevron-down);
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+      background-size: 14px 14px;
+    }
+
+    .advanced-select:focus-visible,
+    .advanced-number:focus-visible,
+    .advanced-text:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 1px;
+    }
+
+    .advanced-number[aria-invalid="true"],
+    .advanced-text[aria-invalid="true"] { border-color: var(--danger); }
+
+    .advanced-text {
+      font-family: 'JetBrains Mono', monospace;
+    }
+
+    .advanced-text::placeholder { color: var(--text-tertiary); }
+
+    .regex-heading {
+      position: relative;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 10px;
+    }
+
+    .regex-heading .advanced-label { margin-bottom: 0; }
+
+    button.regex-help {
+      width: 20px;
+      height: 20px;
+      padding: 0;
+      border-radius: 50%;
+      border-color: var(--border-focus);
+      color: var(--text-secondary);
+      font-size: 11px;
+      line-height: 18px;
+      text-align: center;
+    }
+
+    button.regex-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+    button.regex-help:active:not(:disabled) { transform: none; }
+
+    .regex-tooltip {
+      position: absolute;
+      z-index: 2;
+      top: 27px;
+      right: 0;
+      width: 236px;
+      padding: 10px;
+      border: 1px solid var(--border-focus);
+      border-radius: var(--radius);
+      background: #1e1e1e;
+      color: var(--text-primary);
+      font-size: 11px;
+      line-height: 1.45;
+      box-shadow: 0 4px 16px #0008;
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .regex-help:hover + .regex-tooltip,
+    .regex-help:focus + .regex-tooltip {
+      visibility: visible;
+      opacity: 1;
     }
 
     .advanced-slider {
@@ -312,6 +392,7 @@
       font-size: 11px;
       color: var(--text-secondary);
       line-height: 1.35;
+      white-space: pre-line;
     }
 
     .advanced-help:empty { display: none; }
@@ -399,7 +480,7 @@
   </style>
 </head>
 <body>
-  <div id="status" class="status-bar">Ready</div>
+  <div id="status" class="status-bar" role="status" aria-live="polite" aria-atomic="true">Ready</div>
 
   <div id="progress" class="progress-section hidden">
     <div class="progress-row">
@@ -425,22 +506,38 @@
   <button id="refreshButton" hidden>Refresh playlist</button>
 
   <div class="advanced-tools">
-    <button id="advancedToggle" class="advanced-toggle" type="button" aria-expanded="false">Advanced</button>
+    <button id="advancedToggle" class="advanced-toggle" type="button" aria-expanded="false" aria-controls="advancedPanel">Advanced</button>
     <div id="advancedPanel" class="advanced-panel hidden">
       <label for="cleanupMode" class="advanced-label">Removal rule</label>
-      <select id="cleanupMode" class="advanced-select">
+      <select id="cleanupMode" class="advanced-select" aria-describedby="advancedHelp">
         <option value="watched">Watch progress</option>
         <option value="oldest">Oldest videos</option>
+        <option value="keepNewest">Keep newest N</option>
+        <option value="match">Fuzzy title + channel</option>
       </select>
       <div id="watchFilter" class="filter-section">
         <label for="progressThreshold" class="advanced-label">
           Delete all videos with &gt;= <span id="progressThresholdValue" class="advanced-value">90%</span> watch progress
         </label>
-        <input id="progressThreshold" class="advanced-slider" type="range" min="0" max="100" step="1" value="90">
+        <input id="progressThreshold" class="advanced-slider" type="range" min="0" max="100" step="1" value="90" aria-describedby="advancedHelp">
       </div>
       <div id="oldestFilter" class="filter-section hidden">
         <label for="oldestCount" class="advanced-label">Number of oldest videos to remove</label>
-        <input id="oldestCount" class="advanced-number" type="number" min="1" max="5000" step="1" value="100" inputmode="numeric">
+        <input id="oldestCount" class="advanced-number" aria-describedby="advancedHelp" type="number" min="1" max="5000" step="1" value="100" inputmode="numeric">
+      </div>
+      <div id="keepNewestFilter" class="filter-section hidden">
+        <label for="keepNewestCount" class="advanced-label">Number of newest videos to keep</label>
+        <input id="keepNewestCount" class="advanced-number" aria-describedby="advancedHelp" type="number" min="1" max="5000" step="1" value="100" inputmode="numeric">
+      </div>
+      <div id="matchFilter" class="filter-section hidden">
+        <div class="regex-heading">
+          <label for="titlePattern" class="advanced-label">Title regex</label>
+          <button id="regexHelp" class="regex-help" type="button" aria-label="Regex syntax help" aria-describedby="regexTooltip">i</button>
+          <span id="regexTooltip" class="regex-tooltip" role="tooltip"><strong>JavaScript (ECMAScript) RegExp</strong>, case-insensitive—not PCRE.<br>Ask AI: “Write a JavaScript RegExp to match YouTube titles or channels containing …”</span>
+        </div>
+        <input id="titlePattern" class="advanced-text" aria-describedby="advancedHelp" type="text" placeholder="review|unboxing" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <label for="channelPattern" class="advanced-label">Channel regex</label>
+        <input id="channelPattern" class="advanced-text" aria-describedby="advancedHelp" type="text" placeholder="Linus Tech Tips" autocomplete="off" autocapitalize="none" spellcheck="false">
       </div>
       <div id="advancedHelp" class="advanced-help"></div>
     </div>

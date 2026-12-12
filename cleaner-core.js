@@ -12,10 +12,46 @@
   };
   const videoCount = value => {
     const number = Number(value);
-    return Number.isFinite(number) ? Math.max(1, Math.min(5000, Math.floor(number))) : 1;
+    return Number.isInteger(number) && number >= 1 && number <= 5000 ? number : NaN;
   };
-  function selectTargets(videos, threshold, oldestCount = null) {
-    return oldestCount == null ? videos.filter(v => v.watchedPercent >= threshold) : videos.slice(0, videoCount(oldestCount));
+  function normalizeSelection(options = {}) {
+    if (typeof options === 'number') options = { oldestCount: options };
+    options ||= {};
+    const rule = ['watched', 'oldest', 'keepNewest', 'match'].includes(options.rule) ? options.rule
+      : options.keepNewestCount != null ? 'keepNewest'
+        : options.titlePattern != null || options.channelPattern != null ? 'match'
+          : options.oldestCount != null ? 'oldest' : 'watched';
+    return { rule,
+      oldestCount: rule === 'oldest' ? videoCount(options.oldestCount) : null,
+      keepNewestCount: rule === 'keepNewest' ? videoCount(options.keepNewestCount) : null,
+      titlePattern: rule === 'match' ? String(options.titlePattern ?? '').trim() : null,
+      channelPattern: rule === 'match' ? String(options.channelPattern ?? '').trim() : null };
+  }
+  function validateSelection(selection) {
+    if (selection.rule === 'oldest' && !Number.isFinite(selection.oldestCount)
+      || selection.rule === 'keepNewest' && !Number.isFinite(selection.keepNewestCount)) {
+      throw new Failure('Enter a whole number from 1 to 5,000.', 'count');
+    }
+  }
+  function matchPatterns(selection) {
+    if (!selection.titlePattern && !selection.channelPattern) throw new Failure('Enter a title or channel pattern.', 'pattern');
+    const compile = (pattern, field) => {
+      try { return pattern ? new RegExp(pattern, 'i') : null; }
+      catch (error) { throw new Failure(`Invalid ${field} JavaScript regex: ${error.message}`, 'pattern'); }
+    };
+    return { title: compile(selection.titlePattern, 'title'), channel: compile(selection.channelPattern, 'channel') };
+  }
+  function selectTargets(videos, threshold, options = null) {
+    const selection = normalizeSelection(options);
+    validateSelection(selection);
+    if (selection.rule === 'oldest') return videos.slice(0, selection.oldestCount);
+    if (selection.rule === 'keepNewest') return videos.slice(0, Math.max(0, videos.length - selection.keepNewestCount));
+    if (selection.rule === 'match') {
+      const patterns = matchPatterns(selection);
+      return videos.filter(v => (!patterns.title || (typeof v.title === 'string' && patterns.title.test(v.title)))
+        && (!patterns.channel || (typeof v.channel === 'string' && patterns.channel.test(v.channel))));
+    }
+    return videos.filter(v => v.watchedPercent >= threshold);
   }
   const isWatchLater = value => {
     try {
@@ -51,6 +87,11 @@
     if (!value || typeof value !== 'object') return;
     visit(value);
     for (const child of Object.values(value)) if (child && typeof child === 'object') walk(child, visit);
+  }
+  function text(value) {
+    if (typeof value?.simpleText === 'string') return value.simpleText;
+    if (Array.isArray(value?.runs)) return value.runs.map(run => run.text || '').join('');
+    return '';
   }
   function selectedSortOrder(response) {
     let selectedOrder = null, found = false, ambiguous = false;
@@ -104,7 +145,9 @@
       if (row) {
         if (!row.setVideoId) throw new Failure('Playlist entry has no removal ID.', 'schema');
         const resume = row.thumbnailOverlays?.find(o => o.thumbnailOverlayResumePlaybackRenderer)?.thumbnailOverlayResumePlaybackRenderer;
+        const title = text(row.title), channel = text(row.shortBylineText);
         videos.push({ setVideoId: row.setVideoId, videoId: row.videoId || row.navigationEndpoint?.watchEndpoint?.videoId || null,
+          title: title || null, channel: channel || null,
           watchedPercent: watchedPercent(resume?.percentDurationWatched ?? resume?.percentDurationWatchedString ?? 0) });
       } else if (item.continuationItemRenderer) {
         const local = [];
@@ -144,7 +187,8 @@
   class Cleaner {
     constructor(adapter) {
       this.a = adapter; this.task = null; this.run = null; this.sequence = 0;
-      this.state = { documentId: globalThis.crypto.randomUUID(), revision: 0, phase: 'idle', running: false, count: 0, observed: 0, remaining: null, total: null, matching: null, threshold: DEFAULT_THRESHOLD, oldestCount: null, message: 'Ready.' };
+      this.state = { documentId: globalThis.crypto.randomUUID(), revision: 0, phase: 'idle', running: false, count: 0, observed: 0, remaining: null, total: null, matching: null, threshold: DEFAULT_THRESHOLD,
+        rule: 'watched', oldestCount: null, keepNewestCount: null, titlePattern: null, channelPattern: null, message: 'Ready.' };
     }
     emit(update) {
       this.state = { ...this.state, ...update, revision: this.state.revision + 1 };
@@ -190,11 +234,15 @@
       }
       throw new Failure('Could not verify Date added (oldest) sorting. Refresh and retry; no videos were removed.', 'sort');
     }
+    async verifyOldestPage(run) {
+      const raw = await this.request(run, 'browse', { browseId: 'VLWL', params: 'wgYCCAA=' });
+      if (selectedSortOrder(raw) !== OLDEST_ORDER) throw new Failure('Oldest-first sorting changed before deletion. Refresh and retry.', 'sort');
+    }
     async scan(run) {
       const videos = [], seenIDs = new Set(), seenTokens = new Set(); let token = null;
       for (let page = 0; page < 200; page++) {
         const raw = await this.request(run, 'browse', token ? { continuation: token } : { browseId: 'VLWL', params: 'wgYCCAA=' });
-        if (!token && run.oldestCount != null && selectedSortOrder(raw) !== OLDEST_ORDER) {
+        if (!token && ['oldest', 'keepNewest'].includes(run.rule) && selectedSortOrder(raw) !== OLDEST_ORDER) {
           throw new Failure('Oldest-first sorting changed or could not be verified. Refresh and retry.', 'sort');
         }
         const result = parsePage(raw, !!token);
@@ -235,7 +283,7 @@
     }
     async execute(run) {
       await this.ready(run);
-      if (run.oldestCount != null) {
+      if (['oldest', 'keepNewest'].includes(run.rule)) {
         this.emit({ phase: 'sorting', message: 'Setting and verifying Date added (oldest) sorting…' });
         await this.ensureOldestFirst(run);
       }
@@ -244,11 +292,15 @@
       catch (error) {
         this.guard(run);
         this.log('API scan failed', error.code, error.status, error.message);
-        if (run.oldestCount != null) throw error;
+        if (run.rule !== 'watched') throw error;
         return this.fallback(run);
       }
-      const targets = selectTargets(videos, run.threshold, run.oldestCount);
+      if (['oldest', 'keepNewest'].includes(run.rule)) await this.verifyOldestPage(run);
+      const targets = selectTargets(videos, run.threshold, run);
       this.emit({ total: videos.length, remaining: videos.length, matching: targets.length, phase: 'removing', method: 'api' });
+      if (videos.length > 0 && targets.length === videos.length && !run.confirmDeleteAll) {
+        throw new Failure(`All ${videos.length} videos are selected. Confirm delete-all to continue.`, 'confirmationRequired');
+      }
       for (let i = 0; i < targets.length; i += 100) {
         this.guard(run);
         this.emit({ message: `Removing videos… ${this.state.count} removed.` });
@@ -265,7 +317,7 @@
       this.emit({ phase: 'verifying', message: 'Verifying the remaining playlist…' });
       const remaining = await this.scan(run);
       const selected = new Set(targets.map(v => v.setVideoId));
-      const matching = remaining.filter(v => selected.has(v.setVideoId) || (run.oldestCount == null && v.watchedPercent >= run.threshold)).length;
+      const matching = remaining.filter(v => selected.has(v.setVideoId) || (run.rule === 'watched' && v.watchedPercent >= run.threshold)).length;
       if (matching) throw new Failure(`${matching} matching videos remain. Run again to retry.`, 'partial');
       this.emit({ phase: 'done', remaining: remaining.length, message: `Done. Removed ${this.state.count}; ${remaining.length} kept.` });
     }
@@ -279,7 +331,7 @@
       this.guard(run);
       try {
         const remaining = await this.scan(run);
-        const matching = remaining.filter(v => selectedIds?.has(v.setVideoId) || (run.oldestCount == null && v.watchedPercent >= run.threshold)).length;
+        const matching = remaining.filter(v => selectedIds?.has(v.setVideoId) || (run.rule === 'watched' && v.watchedPercent >= run.threshold)).length;
         run.mutationPending = false;
         this.emit({ remaining: remaining.length });
         if (!matching) {
@@ -291,17 +343,22 @@
     start(threshold = DEFAULT_THRESHOLD, options = {}) {
       if (this.task) return { accepted: false, message: 'The previous run is still stopping.', state: this.state };
       if (!isWatchLater(this.a.url())) return { accepted: false, message: 'Open your Watch Later playlist first.', state: this.state };
-      const normalized = percent(threshold);
-      if (normalized === 0 && options?.oldestCount == null && !options?.confirmDeleteAll) {
+      const normalized = percent(threshold), selection = normalizeSelection(options);
+      if (selection.rule === 'watched' && normalized === 0 && !options?.confirmDeleteAll) {
         return { accepted: false, message: 'Removing everything requires confirmation. Pick a watched percentage above 0% or confirm deletion of the entire list.', state: this.state };
       }
-      const run = { id: ++this.sequence, threshold: normalized, oldestCount: options?.oldestCount == null ? null : videoCount(options.oldestCount),
+      try { validateSelection(selection); if (selection.rule === 'match') matchPatterns(selection); }
+      catch (error) { return { accepted: false, message: error.message, state: this.state }; }
+      const run = { id: ++this.sequence, threshold: normalized, ...selection, confirmDeleteAll: !!options?.confirmDeleteAll,
         controller: new AbortController(), identity: null, mutationPending: false, removedIds: new Set() };
       this.run = run;
       this.emit({ runId: run.id, phase: 'scanning', running: true, count: 0, observed: 0, total: null, remaining: null,
-        matching: null, threshold: run.threshold, oldestCount: run.oldestCount, startedAt: Date.now(), finishedAt: null, message: 'Scanning the playlist…', method: 'api', uncertain: false });
+        matching: null, threshold: run.threshold, rule: run.rule, oldestCount: run.oldestCount, keepNewestCount: run.keepNewestCount,
+        titlePattern: run.titlePattern, channelPattern: run.channelPattern, startedAt: Date.now(), finishedAt: null,
+        message: 'Scanning the playlist…', method: 'api', uncertain: false });
       // Schedule after task is assigned, so synchronous adapter failures cannot leave a stale task.
       this.task = Promise.resolve().then(() => this.execute(run)).catch(error => {
+        if (error.code === 'confirmationRequired') { this.emit({ phase: 'confirmation', uncertain: false, message: error.message }); return; }
         const stopped = run.controller.signal.aborted || error.code === 'cancelled';
         this.log('Run ended', error.code, error.message);
         this.emit({ phase: stopped ? 'stopped' : 'error', uncertain: run.mutationPending,

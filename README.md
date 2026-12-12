@@ -1,13 +1,17 @@
 # YouTube Watch Later Cleaner
 
-A Firefox extension that removes videos from your YouTube Watch Later playlist, in batches of up to 100. It can clear the list or remove only videos watched at or above a selected percentage.
+A Firefox extension that removes videos from your YouTube Watch Later playlist, in batches of up to 100. Rules cover watch progress, age, retention of the newest entries, and case-insensitive title/channel matching.
 
 ## Using it
 
 1. Open [Watch Later](https://www.youtube.com/playlist?list=WL) in the account you want to clean.
 2. Open the extension. The default removes only videos watched at least 90%. Lower the minimum watched percentage in Advanced to remove more, or set 0% to remove everything (starting at 0% asks for confirmation first). **Closing Advanced does not disable the filter.**
-3. To remove the oldest entries instead, choose **Oldest videos** in Advanced and enter the number to remove—for example, 4,900 on a 5,000-video playlist leaves the 100 newest entries. The preview shows the selected count.
-4. Select Start Cleaning. Oldest mode applies and verifies YouTube's **Date added (oldest)** ordering before scanning, independently of the playlist's previous sort. It then scans the complete playlist, including unavailable entries returned by YouTube, and removes the selected videos without applying the watch-progress filter.
+3. Advanced offers four removal rules:
+   - **Watch progress** uses the selected minimum percentage.
+   - **Oldest videos** removes an exact count by date added—for example, 4,900 on a 5,000-video playlist leaves the 100 newest entries.
+   - **Keep newest N** removes every older entry while retaining the requested number of newest videos.
+   - **Fuzzy title + channel** applies case-insensitive JavaScript (ECMAScript) regular expressions to video titles and channel names. Leave either field blank to match only the other; when both are supplied, both must match. The info button explains the syntax and provides an AI prompt for writing patterns. The preview includes up to two example matches, and invalid or empty patterns cannot start a run.
+4. Select Start Cleaning. Oldest and keep-newest modes apply and verify YouTube's **Date added (oldest)** ordering before scanning and again immediately before deletion. Every rule scans the complete playlist, previews the selected count, and verifies the selected IDs after removal. Counts must be whole numbers from 1 to 5,000. Any rule that selects the entire non-empty playlist requires delete-all confirmation after its scan.
 5. Stop waits for the current task to settle before allowing another run. A request already accepted by YouTube may finish despite cancellation; the extension tells you when its outcome is uncertain.
 6. Use Refresh playlist after the run to display YouTube's current list. The extension does not edit YouTube's private list model or automatically reload the page.
 
@@ -49,7 +53,7 @@ The Firefox tests install a temporary extension in an isolated profile against a
 
 ## Standalone console script
 
-`node build.mjs` generates `removeWatchLater.js` from the same engine and page adapter as the extension. Paste it in the browser console on Watch Later to remove everything (the generated script carries an explicit delete-all confirmation). Stop with `WatchLaterCleaner.stop()` or the on-page button. A filtered run can be started with `WatchLaterCleaner.start(80)`; `WatchLaterCleaner.start()` alone defaults to 90%, and `start(0)` without confirmation is rejected. `WatchLaterCleaner.start(90, { oldestCount: 4900 })` applies and verifies **Date added (oldest)** ordering, removes the first 4,900 entries, and ignores the watched threshold.
+`node build.mjs` generates `removeWatchLater.js` from the same engine and page adapter as the extension. Paste it in the browser console on Watch Later to remove everything (the generated script carries an explicit delete-all confirmation). Stop with `WatchLaterCleaner.stop()` or the on-page button. A filtered run can be started with `WatchLaterCleaner.start(80)`; `WatchLaterCleaner.start()` alone defaults to 90%, and `start(0)` without confirmation is rejected. `WatchLaterCleaner.start(90, { oldestCount: 4900 })` applies and verifies **Date added (oldest)** ordering, removes the first 4,900 entries, and ignores the watched threshold. Use `{ rule: 'keepNewest', keepNewestCount: 100 }` to retain the newest 100 instead, or `{ rule: 'match', titlePattern: 'review|unboxing', channelPattern: '^Tech' }` for case-insensitive JavaScript regex matching.
 
 ## Code layout
 
@@ -57,11 +61,11 @@ The Firefox tests install a temporary extension in an isolated profile against a
 | --- | --- |
 | `cleaner-core.js` | Account identity, API parsing, complete scans, deletion verification, run lifecycle |
 | `content.js` | Firefox/page transport, conservative UI fallback, overlay, messaging and durable diagnostics |
-| `popup.js`, `popup.html` | Filter settings, live preview, acknowledged commands and tab-scoped state |
+| `popup.js`, `popup.html` | Removal-rule settings, live preview, acknowledged commands and tab-scoped state |
 | `build.mjs` | Generate the standalone script without maintaining a second removal implementation |
 | `tests/` | Regression tests and real Firefox fixture tests |
 | `review/REVIEW.md` | Historical v2.4 findings |
-| `review/ITERATIVE-FIXES.md` | Latest review, fixes, validation and remaining live-test gap |
+| `review/ITERATIVE-FIXES.md` | Historical v2.4 review, fixes and validation |
 | `review/README.md` | Index of current and historical review evidence |
 
 YouTube's internal API and menu structure are not public contracts. Unknown or incomplete responses stop verification rather than being treated as an empty playlist. A run may need a refresh/retry when YouTube changes its behavior.

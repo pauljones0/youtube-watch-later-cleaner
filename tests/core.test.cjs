@@ -4,6 +4,7 @@ const C = require('../cleaner-core.js');
 const config = () => ({ INNERTUBE_API_KEY: 'test', INNERTUBE_CONTEXT: { client: {} }, SESSION_INDEX: 2, DELEGATED_SESSION_ID: 'brand' });
 function response(videos, token = null, continuation = false, sortOrder = null) {
   const contents = videos.map(v => ({ playlistVideoRenderer: { setVideoId: v.id, videoId: v.id,
+    title: { simpleText: v.title || v.id }, shortBylineText: { runs: [{ text: v.channel || 'Test Channel' }] },
     thumbnailOverlays: [{ thumbnailOverlayResumePlaybackRenderer: { percentDurationWatched: v.percent || 0 } }] } }));
   if (token) contents.push({ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token } } } });
   const result = continuation ? { onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: contents } }] }
@@ -198,7 +199,7 @@ test('verification still detects an undeleted target when watch progress drops',
     if (u.includes('edit_playlist')) { backend[0].percent = 0; return { status: 'STATUS_SUCCEEDED' }; }
     return original(u, ...args);
   };
-  cleaner.start(80); await cleaner.task;
+  cleaner.start(80, { confirmDeleteAll: true }); await cleaner.task;
   assert.equal(cleaner.state.phase, 'error'); assert.equal(backend.length, 1);
 });
 test('the default threshold keeps unwatched videos instead of clearing everything', async () => {
@@ -231,7 +232,7 @@ test('fallback excludes IDs already reconciled as removed from a partially appli
     return original(u, ...args);
   };
   adapter.fallback = async control => { assert.deepEqual([...control.selectedIds], ['b']); backend.length = 0; return { failed: 0 }; };
-  cleaner.start(80); await cleaner.task;
+  cleaner.start(80, { confirmDeleteAll: true }); await cleaner.task;
   assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 1);
 });
 test('oldest mode removes exactly the first N IDs regardless of watch progress', async () => {
@@ -262,9 +263,11 @@ test('oldest mode never falls back to watch-progress deletion after an incomplet
   assert.equal(cleaner.state.phase, 'error'); assert.equal(cleaner.state.count, 0);
   assert.equal(fallbackCalled, false); assert.match(cleaner.state.message, /scan unavailable/);
 });
-test('oldest selection keeps the newest 100 of a 5000-video playlist', () => {
+test('oldest count and keep-newest 100 select the same 4900 of 5000 videos', () => {
   const videos = Array.from({ length: 5000 }, (_, i) => ({ setVideoId: String(i), watchedPercent: i % 101 }));
   const targets = C.selectTargets(videos, 90, 4900);
+  const keepNewest = C.selectTargets(videos, 90, { rule: 'keepNewest', keepNewestCount: 100 });
+  assert.deepEqual(keepNewest, targets);
   assert.equal(targets.length, 4900); assert.equal(targets[0].setVideoId, '0');
   assert.equal(targets.at(-1).setVideoId, '4899');
   assert.deepEqual(videos.filter(v => !targets.includes(v)).map(v => v.setVideoId).at(0), '4900');
@@ -326,4 +329,112 @@ test('the scan rejects sort drift even after the sort command was verified', asy
   assert.equal(cleaner.state.phase, 'error'); assert.match(cleaner.state.message, /sorting changed/);
   assert.equal(calls.filter(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')).length, 0);
   assert.equal(backend.length, 2);
+});
+test('keep-newest mode removes only older overflow after forcing oldest-first order', async () => {
+  const { cleaner, backend, calls } = setup([
+    { id: 'oldest' }, { id: 'older' }, { id: 'middle' }, { id: 'newer' }, { id: 'newest' }
+  ], 1);
+  assert.equal(cleaner.start(0, { rule: 'keepNewest', keepNewestCount: 2 }).accepted, true); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 3); assert.equal(cleaner.state.remaining, 2);
+  assert.deepEqual(backend.map(v => v.id), ['newer', 'newest']);
+  assert.equal(calls[0].body.actions[0].action, 'ACTION_SET_PLAYLIST_VIDEO_ORDER');
+});
+test('keep-newest mode removes nothing when the playlist already fits', async () => {
+  const { cleaner, backend, calls } = setup([{ id: 'a' }, { id: 'b' }]);
+  cleaner.start(90, { rule: 'keepNewest', keepNewestCount: 100 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 0); assert.equal(backend.length, 2);
+  assert.equal(calls.some(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')), false);
+});
+test('title and channel regexes are case-insensitive and combine with AND', async () => {
+  const { cleaner, backend } = setup([
+    { id: 'target', title: 'Camera UNBOXING 2026', channel: 'Tech Reviews' },
+    { id: 'wrong-channel', title: 'Camera unboxing 2026', channel: 'Other' },
+    { id: 'wrong-title', title: 'Camera review', channel: 'Tech Reviews' }
+  ]);
+  cleaner.start(0, { rule: 'match', titlePattern: 'unbox(?:ing)?', channelPattern: '^tech\\s+reviews$' }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 1);
+  assert.deepEqual(backend.map(v => v.id).sort(), ['wrong-channel', 'wrong-title']);
+});
+test('one regex field can be blank and missing metadata never counts as a match', async () => {
+  const { cleaner, backend } = setup([
+    { id: 'target', title: 'Anything', channel: 'Tech Reviews' },
+    { id: 'other', title: 'Anything', channel: 'Other' }
+  ]);
+  cleaner.start(90, { rule: 'match', titlePattern: '', channelPattern: 'tech reviews' }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.deepEqual(backend.map(v => v.id), ['other']);
+  const missingTitle = [{ setVideoId: 'unknown', title: null, channel: 'Tech Reviews', watchedPercent: 0 }];
+  assert.deepEqual(C.selectTargets(missingTitle, 90, { rule: 'match', titlePattern: '.*' }), []);
+});
+test('empty or invalid regex rules are rejected before any request', () => {
+  for (const options of [{ rule: 'match', titlePattern: '', channelPattern: '' }, { rule: 'match', titlePattern: '[' }]) {
+    const { cleaner, calls } = setup([{ id: 'a' }]);
+    const result = cleaner.start(90, options);
+    assert.equal(result.accepted, false); assert.equal(cleaner.task, null); assert.equal(calls.length, 0);
+  }
+});
+test('regex scan failures cannot fall back to a watched-video deletion', async () => {
+  const { cleaner, adapter } = setup([{ id: 'watched', percent: 100 }]);
+  let fallbackCalled = false;
+  adapter.request = async () => { throw new Error('scan unavailable'); };
+  adapter.fallback = async () => { fallbackCalled = true; return { failed: 0 }; };
+  cleaner.start(0, { rule: 'match', titlePattern: 'watched' }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.equal(fallbackCalled, false); assert.equal(cleaner.state.count, 0);
+});
+test('a catch-all regex requires confirmation before deleting, then accepts explicit confirmation', async () => {
+  const { cleaner, backend, calls } = setup([{ id: 'a', title: 'A' }, { id: 'b', title: 'B' }]);
+  cleaner.start(90, { rule: 'match', titlePattern: '.' }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'confirmation'); assert.equal(cleaner.state.count, 0); assert.equal(backend.length, 2);
+  assert.equal(calls.some(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')), false);
+  cleaner.start(90, { rule: 'match', titlePattern: '.', confirmDeleteAll: true }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.equal(cleaner.state.count, 2); assert.deepEqual(backend, []);
+});
+test('an oldest count covering the playlist also requires confirmation', async () => {
+  const { cleaner, backend } = setup([{ id: 'a' }]);
+  cleaner.start(90, { oldestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'confirmation'); assert.equal(backend.length, 1); assert.equal(cleaner.state.count, 0);
+});
+test('invalid counts are rejected instead of coerced or truncated', () => {
+  for (const value of ['', 0, -5, 'abc', 1.5, 5001]) {
+    const { cleaner, calls } = setup([{ id: 'a' }]);
+    const result = cleaner.start(90, { rule: 'keepNewest', keepNewestCount: value });
+    assert.equal(result.accepted, false); assert.match(result.message, /whole number/);
+    assert.equal(cleaner.task, null); assert.equal(calls.length, 0);
+  }
+  assert.throws(() => C.selectTargets([{}], 90, { rule: 'keepNewest', keepNewestCount: 0 }), /whole number/);
+});
+test('sort drift after a complete scan prevents the first removal', async () => {
+  const { cleaner, adapter, backend, calls } = setup([{ id: 'oldest' }, { id: 'newest' }], 1);
+  const original = adapter.request; let firstPages = 0;
+  adapter.request = async (u, h, b, s) => {
+    if (b.browseId === 'VLWL' && ++firstPages === 2) return response(backend.slice().reverse(), null, false, 1);
+    return original(u, h, b, s);
+  };
+  cleaner.start(90, { rule: 'keepNewest', keepNewestCount: 1 }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.match(cleaner.state.message, /changed before deletion/);
+  assert.equal(firstPages, 2); assert.equal(backend.length, 2);
+  assert.equal(calls.some(c => c.body.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO')), false);
+});
+test('title runs are concatenated for regex matching', () => {
+  const rb = response([{ id: 'a' }]);
+  rb.contents.playlistVideoListRenderer.contents[0].playlistVideoRenderer.title = { runs: [{ text: 'Camera ' }, { text: 'Review' }] };
+  assert.equal(C.parsePage(rb).videos[0].title, 'Camera Review');
+});
+test('match fallback deletes only selected IDs when batch editing fails', async () => {
+  const { cleaner, adapter, backend } = setup([{ id: 'target', title: 'Camera' }, { id: 'other', title: 'Cooking', percent: 100 }]);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => b.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO') ? { status: 'STATUS_FAILED' } : original(u, h, b, s);
+  adapter.fallback = async control => {
+    assert.deepEqual([...control.selectedIds], ['target']);
+    backend.splice(backend.findIndex(v => v.id === 'target'), 1); return { failed: 0 };
+  };
+  cleaner.start(90, { rule: 'match', titlePattern: 'camera' }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'done'); assert.deepEqual(backend.map(v => v.id), ['other']);
+});
+test('final verification catches a surviving regex target', async () => {
+  const { cleaner, adapter, backend } = setup([{ id: 'target', title: 'Camera' }]);
+  const original = adapter.request;
+  adapter.request = async (u, h, b, s) => b.actions?.some(a => a.action === 'ACTION_REMOVE_VIDEO') ? { status: 'STATUS_SUCCEEDED' } : original(u, h, b, s);
+  cleaner.start(90, { rule: 'match', titlePattern: 'camera', confirmDeleteAll: true }); await cleaner.task;
+  assert.equal(cleaner.state.phase, 'error'); assert.match(cleaner.state.message, /matching videos remain/);
+  assert.equal(backend.length, 1);
 });
