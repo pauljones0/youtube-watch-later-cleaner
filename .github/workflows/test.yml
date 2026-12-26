@@ -17,5 +17,9 @@ jobs:
         run: |
           node build.mjs
           git diff --exit-code -- removeWatchLater.js
-      - name: Build extension
+      - name: Build Chrome and Firefox packages
         run: ./package.sh
+      - name: Confirm store archives exist
+        run: |
+          test -f youtube-watch-later-cleaner-chrome.zip
+          test -f youtube-watch-later-cleaner.xpi

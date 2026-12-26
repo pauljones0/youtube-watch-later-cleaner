@@ -1,7 +1,7 @@
 <!-- Icon for YouTube Watch Later Cleaner: "WL" text with YouTube logo and a red prohibition symbol -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
     <rect width="48" height="48" fill="white"/>
-    <text x="6" y="32" font-family="Arial" font-size="24" font-weight="bold" fill="black">WL</text>
+    <text x="6" y="32" font-family="Arial, Liberation Sans, Nimbus Sans, sans-serif" font-size="24" font-weight="bold" fill="black">WL</text>
     
     <!-- YouTube logo -->
     <rect x="18" y="34.25" width="12" height="7.5" rx="1.5" fill="red" stroke="black" stroke-width="0.03"/>

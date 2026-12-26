@@ -1,6 +1,19 @@
 document.addEventListener('DOMContentLoaded', async () => {
   'use strict';
+  const ext = (typeof browser !== 'undefined' && browser?.runtime) ? browser : chrome;
   const C = globalThis.WLCCore, $ = id => document.getElementById(id);
+  const REVIEW_URLS = {
+    firefox: 'https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/',
+    // Replace with the published Chrome Web Store listing URL after the first upload.
+    chrome: 'https://github.com/pauljones0/youtube-watch-later-cleaner'
+  };
+  function reviewUrl() {
+    try {
+      if (String(ext.runtime.getURL('')).startsWith('moz-extension:')) return REVIEW_URLS.firefox;
+    } catch (_) {}
+    if (typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent || '')) return REVIEW_URLS.firefox;
+    return REVIEW_URLS.chrome;
+  }
   const action = $('actionButton'), status = $('status');
   let tab = null, state = null, mode = 'loading', busy = false, sequence = 0, previewSequence = 0, previewTimer;
   let eventVersion = 0, commandEpoch = 0, settingsWarning = false, deleteAllArmed = false, lastPreview = null, previewError = '';
@@ -124,12 +137,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     render(next); return true;
   }
   async function ensure(target) {
-    try { return await browser.tabs.sendMessage(target.id, { command: 'status' }); }
+    try { return await ext.tabs.sendMessage(target.id, { command: 'status' }); }
     catch (error) {
       if (!/receiving end|establish connection|matching message handler/i.test(String(error.message))) throw error;
-      await browser.tabs.executeScript(target.id, { file: 'cleaner-core.js' });
-      await browser.tabs.executeScript(target.id, { file: 'content.js' });
-      return browser.tabs.sendMessage(target.id, { command: 'status' });
+      await ext.scripting.executeScript({ target: { tabId: target.id }, files: ['page-bridge.js'], world: 'MAIN' });
+      await ext.scripting.executeScript({ target: { tabId: target.id }, files: ['cleaner-core.js', 'content.js'] });
+      return ext.tabs.sendMessage(target.id, { command: 'status' });
     }
   }
   async function refresh() {
@@ -137,7 +150,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     ++commandEpoch; busy = false; mode = 'loading'; action.disabled = true;
     ++previewSequence; clearTimeout(previewTimer); deleteAllArmed = false; lastPreview = null; previewError = '';
     try {
-      const [current] = await browser.tabs.query({ active: true, currentWindow: true });
+      const [current] = await ext.tabs.query({ active: true, currentWindow: true });
       if (seq !== sequence) return;
       if (tab?.id !== current?.id) state = null;
       tab = current; mode = 'loading'; action.disabled = true;
@@ -150,7 +163,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const target = tab, version = eventVersion, result = await ensure(target);
       if (seq !== sequence || target.id !== tab?.id) return;
       if (version === eventVersion) accept(result);
-      browser.tabs.sendMessage(tab.id, { command: 'setPopupVisible', visible: true }).catch(() => {});
+      ext.tabs.sendMessage(tab.id, { command: 'setPopupVisible', visible: true }).catch(() => {});
       if (!state?.running) preview();
     } catch (error) {
       if (seq !== sequence) return;
@@ -168,7 +181,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     $('advancedHelp').textContent = 'Checking the playlist… Your removal rule stays active when Advanced is closed.';
     previewTimer = setTimeout(async () => {
       try {
-        const result = await browser.tabs.sendMessage(target.id, { command: 'estimate', threshold, ...selectionOptions() });
+        const result = await ext.tabs.sendMessage(target.id, { command: 'estimate', threshold, ...selectionOptions() });
         if (requestID !== previewSequence || target.id !== tab?.id || state?.running) return;
         const count = `${result.matching.toLocaleString()} of ${result.total.toLocaleString()} videos`;
         const examples = rule === 'match' && result.examples?.length
@@ -191,7 +204,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
     }, rule === 'match' ? 600 : 250);
   }
-  function saveSettings() { browser.storage.local.set({ cleanerSettings: settings }).catch(error => setStatus(`Could not save settings: ${error.message}`, 'warning')); }
+  function saveSettings() { ext.storage.local.set({ cleanerSettings: settings }).catch(error => setStatus(`Could not save settings: ${error.message}`, 'warning')); }
   $('regexHelp').addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.currentTarget.blur(); }
   });
@@ -225,7 +238,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('progressThreshold').addEventListener('change', saveSettings);
   action.addEventListener('click', async () => {
     if (busy || !tab) return;
-    if (mode === 'nav') { await browser.tabs.update(tab.id, { url: 'https://www.youtube.com/playlist?list=WL' }); return; }
+    if (mode === 'nav') { await ext.tabs.update(tab.id, { url: 'https://www.youtube.com/playlist?list=WL' }); return; }
     if (mode === 'retry') { refresh(); return; }
     if (!['start', 'stop'].includes(mode)) return;
     const invalid = mode === 'start' ? ruleValidation() : '';
@@ -241,7 +254,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     busy = true; action.disabled = true; ++previewSequence; clearTimeout(previewTimer);
     const target = tab, command = mode, seq = sequence, epoch = ++commandEpoch;
     try {
-      const response = await browser.tabs.sendMessage(target.id, { command, threshold: settings.sliderThreshold,
+      const response = await ext.tabs.sendMessage(target.id, { command, threshold: settings.sliderThreshold,
         ...selectionOptions(), confirmDeleteAll: confirmedDeleteAll });
       if (seq !== sequence || target.id !== tab?.id) return;
       busy = false;
@@ -251,19 +264,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       }
       // Obtain current state: Start may have completed or failed since its acknowledgment.
       const version = eventVersion;
-      const result = await browser.tabs.sendMessage(target.id, { command: 'status' });
+      const result = await ext.tabs.sendMessage(target.id, { command: 'status' });
       if (seq === sequence && target.id === tab?.id && version === eventVersion) accept(result);
     } catch (error) { if (seq === sequence) { busy = false; action.disabled = false; setStatus(error.message, 'error'); } }
     finally { if (epoch === commandEpoch) { busy = false; if (state?.phase !== 'stopping') action.disabled = false; } }
   });
-  $('refreshButton').addEventListener('click', async () => { if (tab && !state?.running) await browser.tabs.reload(tab.id); });
-  $('reviewLink').addEventListener('click', event => { event.preventDefault(); browser.tabs.create({ url: 'https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/' }); });
+  $('refreshButton').addEventListener('click', async () => { if (tab && !state?.running) await ext.tabs.reload(tab.id); });
+  $('reviewLink').addEventListener('click', event => { event.preventDefault(); ext.tabs.create({ url: reviewUrl() }); });
   $('bugReport').addEventListener('click', async () => {
     try {
       let report;
-      try { report = tab && await browser.tabs.sendMessage(tab.id, { command: 'getLogs' }); } catch (_) {}
-      report ||= (await browser.storage.local.get('cleanerLastRun')).cleanerLastRun;
-      const text = JSON.stringify({ extension: browser.runtime.getManifest().version, browser: navigator.userAgent, report: report || 'No run recorded.' }, null, 2);
+      try { report = tab && await ext.tabs.sendMessage(tab.id, { command: 'getLogs' }); } catch (_) {}
+      report ||= (await ext.storage.local.get('cleanerLastRun')).cleanerLastRun;
+      const text = JSON.stringify({ extension: ext.runtime.getManifest().version, browser: navigator.userAgent, report: report || 'No run recorded.' }, null, 2);
       await navigator.clipboard.writeText(text);
       // User can review/copy diagnostics and choose to send them; no message is sent automatically.
       const a = document.createElement('a');
@@ -271,19 +284,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       a.click(); setStatus('Diagnostics copied. Paste them into your bug report.', 'success');
     } catch (error) { setStatus(`Could not copy diagnostics: ${error.message}`, 'error'); }
   });
-  browser.runtime.onMessage.addListener((message, sender) => {
+  ext.runtime.onMessage.addListener((message, sender) => {
     if (message.type !== 'state' || sender.tab?.id !== tab?.id || !C.isWatchLater(tab?.url)) return;
     if (state?.documentId && message.state.documentId !== state.documentId) { refresh(); return; }
     if (accept(message.state)) ++eventVersion;
   });
-  browser.tabs.onUpdated.addListener((id, change) => { if (id === tab?.id && (change.url || change.status === 'loading' || change.status === 'complete')) refresh(); });
-  browser.tabs.onActivated.addListener(refresh);
+  ext.tabs.onUpdated.addListener((id, change) => { if (id === tab?.id && (change.url || change.status === 'loading' || change.status === 'complete')) refresh(); });
+  ext.tabs.onActivated.addListener(refresh);
   window.addEventListener('pagehide', () => {
     clearTimeout(previewTimer);
-    if (tab) browser.tabs.sendMessage(tab.id, { command: 'setPopupVisible', visible: false }).catch(() => {});
+    if (tab) ext.tabs.sendMessage(tab.id, { command: 'setPopupVisible', visible: false }).catch(() => {});
   });
   try {
-    const stored = (await browser.storage.local.get('cleanerSettings')).cleanerSettings;
+    const stored = (await ext.storage.local.get('cleanerSettings')).cleanerSettings;
     const rawThreshold = stored?.sliderThreshold, rawOldestCount = stored?.oldestCount, rawKeepNewestCount = stored?.keepNewestCount;
     settings = { sliderThreshold: rawThreshold == null || !Number.isFinite(Number(rawThreshold)) ? DEFAULT_THRESHOLD : C.percent(rawThreshold),
       advancedOpen: !!stored?.advancedOpen, cleanupMode: RULES.includes(stored?.cleanupMode) ? stored.cleanupMode : 'watched',

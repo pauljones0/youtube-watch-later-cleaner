@@ -1,29 +1,69 @@
-/* Firefox/console adapter. YouTube owns its DOM and internal list model. */
+/* Cross-browser/console adapter. YouTube owns its DOM and internal list model. */
 (() => {
   'use strict';
   if (globalThis.WatchLaterCleaner) return;
   const C = globalThis.WLCCore;
-  const extension = typeof browser !== 'undefined' ? browser : null;
-  const page = window.wrappedJSObject || window;
-  const VERSION = extension?.runtime.getManifest().version || '3.2.0-console';
+  const extension = (typeof browser !== 'undefined' && browser?.runtime) ? browser
+    : (typeof chrome !== 'undefined' && chrome?.runtime) ? chrome : null;
+  const BRIDGE_SOURCE = 'youtube-watch-later-cleaner';
+  const VERSION = extension?.runtime.getManifest().version || '3.3.0-console';
   const LAST_RUN_KEY = 'cleanerLastRun';
   let overlay = null, popupVisible = false, saving = Promise.resolve();
-  const logs = [];
+  let cachedPageConfig = null, bridgeSeq = 0;
+  const logs = [], bridgePending = new Map();
   function log(...args) {
     const message = args.map(v => String(v ?? '')).join(' ');
     logs.push({ time: Date.now(), message }); if (logs.length > 300) logs.shift();
     console.log('[WLC]', message);
   }
-  function config() {
-    try { return JSON.parse(JSON.stringify(page.ytcfg?.data_ || null)); }
+  function pageRealm() {
+    try { if (window.ytcfg) return true; } catch (_) {}
+    return !extension;
+  }
+  function clone(value) {
+    try { return JSON.parse(JSON.stringify(value ?? null)); }
     catch (_) { return null; }
   }
-  async function request(path, headers, body, signal) {
-    C.check(signal);
-    const controller = new page.AbortController();
-    const raw = { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include' };
-    const options = window.wrappedJSObject ? cloneInto(raw, page) : raw;
-    options.signal = controller.signal;
+  function onBridgeMessage(event) {
+    if (event.source !== window) return;
+    const msg = event.data;
+    if (!msg || msg.source !== BRIDGE_SOURCE) return;
+    if (msg.dir === 'event' && msg.type === 'config') { cachedPageConfig = msg.config || null; return; }
+    if (msg.dir !== 'response' || !bridgePending.has(msg.id)) return;
+    const pending = bridgePending.get(msg.id); bridgePending.delete(msg.id);
+    if (msg.error) pending.reject(new Error(msg.error.message || 'Page bridge request failed.'));
+    else pending.resolve(msg.result);
+  }
+  if (extension && typeof window.addEventListener === 'function') window.addEventListener('message', onBridgeMessage);
+  function bridgeCall(type, payload = {}, timeoutMs = 15000) {
+    return new Promise((resolve, reject) => {
+      const id = `wlc-${++bridgeSeq}-${Date.now()}`;
+      const timer = setTimeout(() => {
+        if (!bridgePending.has(id)) return;
+        bridgePending.delete(id); reject(new Error('YouTube page bridge timed out.'));
+      }, timeoutMs);
+      bridgePending.set(id, {
+        resolve: value => { clearTimeout(timer); resolve(value); },
+        reject: error => { clearTimeout(timer); reject(error); }
+      });
+      window.postMessage({ source: BRIDGE_SOURCE, dir: 'request', id, type, ...payload }, '*');
+    });
+  }
+  function refreshConfig() {
+    if (pageRealm() || !extension) return;
+    bridgeCall('config', {}, 3000).then(config => { if (config) cachedPageConfig = config; }).catch(() => {});
+  }
+  function config() {
+    if (pageRealm()) {
+      try { return clone(window.ytcfg?.data_ || null); }
+      catch (_) { return null; }
+    }
+    if (!cachedPageConfig) refreshConfig();
+    return cachedPageConfig;
+  }
+  async function directRequest(path, headers, body, signal) {
+    const controller = new AbortController();
+    const options = { method: 'POST', headers, body: JSON.stringify(body), credentials: 'include', signal: controller.signal };
     let timer, abort;
     const interrupted = new Promise((_, reject) => {
       abort = () => { controller.abort(); reject(new C.Failure('Stopped.', 'cancelled')); };
@@ -32,7 +72,7 @@
     });
     try {
       const operation = (async () => {
-        const response = await page.fetch(new URL(path, 'https://www.youtube.com').href, options);
+        const response = await fetch(new URL(path, 'https://www.youtube.com').href, options);
         const text = String(await response.text());
         if (response.status < 200 || response.status >= 300) throw new C.Failure(`YouTube API returned HTTP ${response.status}.`, 'http', response.status);
         try { return JSON.parse(text); }
@@ -40,6 +80,39 @@
       })();
       return await Promise.race([operation, interrupted]);
     } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+  }
+  async function bridgedRequest(path, headers, body, signal) {
+    const requestId = `wlc-fetch-${++bridgeSeq}-${Date.now()}`;
+    let timer, abort;
+    const interrupted = new Promise((_, reject) => {
+      abort = () => {
+        bridgeCall('abort', { requestId }, 3000).catch(() => {}).finally(() => {
+          reject(new C.Failure('Stopped.', 'cancelled'));
+        });
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      timer = setTimeout(() => {
+        bridgeCall('abort', { requestId }, 3000).catch(() => {}).finally(() => {
+          reject(new C.Failure('YouTube request timed out.', 'timeout'));
+        });
+      }, 15000);
+    });
+    try {
+      const operation = (async () => {
+        const response = await bridgeCall('fetch', {
+          requestId, url: new URL(path, 'https://www.youtube.com').href, headers, body: JSON.stringify(body)
+        });
+        const text = String(response?.text ?? '');
+        if (response.status < 200 || response.status >= 300) throw new C.Failure(`YouTube API returned HTTP ${response.status}.`, 'http', response.status);
+        try { return JSON.parse(text); }
+        catch (_) { throw new C.Failure('YouTube returned invalid JSON.', 'json'); }
+      })();
+      return await Promise.race([operation, interrupted]);
+    } finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+  }
+  async function request(path, headers, body, signal) {
+    C.check(signal);
+    return pageRealm() ? directRequest(path, headers, body, signal) : bridgedRequest(path, headers, body, signal);
   }
   function makeOverlay() {
     if (overlay) return;
@@ -72,10 +145,22 @@
     saving = saving.catch(() => {}).then(() => extension.storage.local.set({ [LAST_RUN_KEY]: snapshot }));
     saving.catch(error => log('Could not save diagnostics:', error.message));
   }
-  function rowInfo(row) {
-    // Unwrap only to read the row's action identity; never write page-model objects.
+  async function nodeData(node) {
+    try {
+      const direct = node?.data || node?.__data?.data;
+      if (direct) return clone(direct);
+    } catch (_) {}
+    if (pageRealm() || !node?.setAttribute) return null;
+    const ref = `wlc-${++bridgeSeq}`;
+    node.setAttribute('data-wlc-ref', ref);
+    try { return await bridgeCall('nodeData', { ref }, 3000); }
+    catch (_) { return null; }
+    finally { try { node.removeAttribute('data-wlc-ref'); } catch (_) {} }
+  }
+  async function rowInfo(row) {
+    // Read a cloned copy of the row identity; never write page-model objects.
     let data;
-    try { const raw = row.wrappedJSObject || row; data = JSON.parse(JSON.stringify(raw.data || raw.__data?.data || null)); } catch (_) {}
+    try { data = await nodeData(row); } catch (_) {}
     const href = row.querySelector('a#video-title[href], a#thumbnail[href]')?.href;
     let videoId = data?.videoId || null;
     try { videoId ||= new URL(href).searchParams.get('v'); } catch (_) {}
@@ -84,8 +169,8 @@
     const key = data?.setVideoId || videoId || row;
     return { key, setVideoId: data?.setVideoId || null, videoId, watchedPercent: C.watchedPercent(match?.[1] || 0) };
   }
-  function menuData(node) {
-    try { const raw = node.wrappedJSObject || node; return JSON.parse(JSON.stringify(raw.data || raw.__data?.data || null)); } catch (_) { return null; }
+  async function menuData(node) {
+    try { return await nodeData(node); } catch (_) { return null; }
   }
   function removalMatches(data, info) {
     if (!data || typeof data !== 'object') return false;
@@ -96,7 +181,7 @@
   function visible(node) { return !!(node && node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'); }
   async function until(test, control, ms = 3000) {
     for (let elapsed = 0; elapsed < ms; elapsed += 100) {
-      control.guard(); const value = test(); if (value) return value;
+      control.guard(); const value = await test(); if (value) return value;
       await C.delay(100, control.signal);
     }
     return null;
@@ -109,11 +194,11 @@
     await C.delay(100, control.signal); control.guard();
     if (!row.isConnected) return false;
     button.click();
-    const option = await until(() => {
+    const option = await until(async () => {
       for (const menu of document.querySelectorAll('ytd-menu-popup-renderer')) {
         if (!visible(menu)) continue;
         for (const item of menu.querySelectorAll('ytd-menu-service-item-renderer, [role="menuitem"]')) {
-          if (visible(item) && removalMatches(menuData(item), info)) return item;
+          if (visible(item) && removalMatches(await menuData(item), info)) return item;
         }
       }
       return null;
@@ -131,7 +216,11 @@
     while (idle < 5) {
       control.guard();
       const rows = [...document.querySelectorAll('ytd-playlist-video-renderer')];
-      const next = rows.map(row => ({ row, info: rowInfo(row) })).find(v => !processed.has(v.info.key));
+      let next = null;
+      for (const row of rows) {
+        const info = await rowInfo(row);
+        if (!processed.has(info.key)) { next = { row, info }; break; }
+      }
       if (next) {
         idle = 0; processed.add(next.info.key);
         if (control.selectedIds ? !control.selectedIds.has(next.info.setVideoId) : next.info.watchedPercent < control.threshold) continue;
@@ -171,6 +260,7 @@
     return extension ? (await extension.storage.local.get(LAST_RUN_KEY))[LAST_RUN_KEY] || null : null;
   }
   if (extension) {
+    refreshConfig();
     extension.runtime.onMessage.addListener(message => {
       switch (message.command) {
         case 'status': return Promise.resolve({ ...cleaner.state });
