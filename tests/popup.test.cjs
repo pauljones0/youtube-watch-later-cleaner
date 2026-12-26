@@ -10,9 +10,10 @@ async function popup({ reject = false, threshold = 80, statusReply, estimateRepl
   const context = vm.createContext({ WLCCore: C, console, navigator: {}, clearTimeout() {}, setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
     window: { addEventListener() {} }, document: { getElementById: element, addEventListener(event, fn) { ready = fn; } },
     browser: { storage: { local: { get: async () => storedResult, set: async () => {} } },
-      runtime: { getManifest: () => ({ version: '3.2.0' }), onMessage: { addListener(fn) { receive = fn; } } },
+      runtime: { getManifest: () => ({ version: '3.3.0' }), getURL: path => `moz-extension://test/${path}`, onMessage: { addListener(fn) { receive = fn; } } },
       tabs: { onUpdated: { addListener(fn) { refresh = () => fn(1, { status: 'complete' }); } }, onActivated: { addListener() {} },
         query: async () => [{ id: 1, url: 'https://www.youtube.com/playlist?list=WL' }],
+        create: async ({ url }) => { sent.push({ command: 'createTab', url }); },
         sendMessage: async (id, message) => {
           sent.push(message);
           if (message.command === 'status') return statusReply ? statusReply({ ...state }, ++statusReads) : { ...state };
@@ -198,6 +199,30 @@ test('settled previews survive count changes and provide collapsed counts', asyn
   assert.match(p.elements.advancedHelp.textContent, /4,900 of 5,000 videos/);
   p.elements.advancedToggle.listeners.click();
   assert.match(p.elements.status.textContent, /Selects 4,900 of 5,000 videos/);
+});
+test('Firefox review link opens the Mozilla Add-ons listing', async () => {
+  const { elements: e, sent } = await popup();
+  await e.reviewLink.listeners.click({ preventDefault() {} });
+  assert.equal(sent.find(m => m.command === 'createTab').url, 'https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/');
+});
+test('Chrome popup APIs boot without the Firefox browser namespace', async () => {
+  const elements = {}; let ready;
+  function element(id) { return elements[id] ||= { hidden: false, disabled: false, textContent: '', value: '', style: {}, listeners: {}, attributes: {},
+    classList: { add() {}, remove() {}, toggle() {} }, setAttribute(name, value) { this.attributes[name] = value; }, addEventListener(event, fn) { this.listeners[event] = fn; } }; }
+  const created = [];
+  const context = vm.createContext({ WLCCore: C, console, navigator: { userAgent: 'Chrome' }, clearTimeout() {}, setTimeout() { return 1; },
+    window: { addEventListener() {} }, document: { getElementById: element, addEventListener(event, fn) { ready = fn; } },
+    chrome: { storage: { local: { get: async () => ({}), set: async () => {} } },
+      runtime: { getManifest: () => ({ version: '3.3.0' }), getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener() {} } },
+      tabs: { onUpdated: { addListener() {} }, onActivated: { addListener() {} },
+        query: async () => [{ id: 1, url: 'https://www.youtube.com/playlist?list=WL' }],
+        sendMessage: async () => ({ documentId: 'doc1', revision: 0, phase: 'idle', running: false, count: 0, observed: 0 }),
+        create: async ({ url }) => { created.push(url); } } } });
+  vm.runInContext(fs.readFileSync(require.resolve('../popup.js'), 'utf8'), context);
+  await ready();
+  await elements.reviewLink.listeners.click({ preventDefault() {} });
+  assert.equal(created[0], 'https://github.com/pauljones0/youtube-watch-later-cleaner');
+  assert.equal(elements.actionButton.textContent, 'Start Cleaning');
 });
 test('preview failures remain visible instead of reverting to generic help', async () => {
   const p = await popup({ estimateReply: () => { throw new Error('Authentication expired'); } });

@@ -86,11 +86,11 @@ document.documentElement.setAttribute('data-probe-loaded', 'yes');
   results.push('oldest-count API run forces and verifies oldest-first order before exact selection');
   page.resetFixture('normal');engine.start(0,{rule:'keepNewest',keepNewestCount:2});await engine.task;
   assert(engine.state.phase==='done' && engine.state.count===1,'keep-newest run: '+JSON.stringify(engine.state));
-  assert(page.backend.map(v=>v.id).join(',')==='b,c','keep-newest retained newest entries');
+  assert(JSON.parse(JSON.stringify(page.backend)).map(v=>v.id).join(',')==='b,c','keep-newest retained newest entries');
   results.push('keep-newest removes only older overflow after verified sorting');
   page.resetFixture('normal');engine.start(0,{rule:'match',titlePattern:'camera',channelPattern:'^tech$'});await engine.task;
   assert(engine.state.phase==='done' && engine.state.count===1,'regex run: '+JSON.stringify(engine.state));
-  assert(page.backend.map(v=>v.id).join(',')==='b,c','title AND channel regex selection');
+  assert(JSON.parse(JSON.stringify(page.backend)).map(v=>v.id).join(',')==='b,c','title AND channel regex selection');
   results.push('title and channel metadata support case-insensitive combined regex');
   await wait(100);
   const saved=await browser.storage.local.get('cleanerLastRun');
@@ -151,14 +151,20 @@ try:
     manifest = json.loads((ROOT/'manifest.json').read_text())
     manifest['browser_specific_settings']['gecko']['id'] = 'wlc-integration@example.invalid'
     manifest['permissions'] = ['storage']
+    manifest.pop('action', None)
     manifest.pop('browser_action', None)
-    manifest['content_scripts'] = [{'matches':['http://127.0.0.1/*'], 'js':['cleaner-core.js','content.js','probe.js']}]
+    manifest['content_scripts'] = [
+        {'matches':['http://127.0.0.1/*'], 'js':['page-bridge.js'], 'world': 'MAIN', 'run_at': 'document_start'},
+        {'matches':['http://127.0.0.1/*'], 'js':['cleaner-core.js','content.js','probe.js']}
+    ]
+    manifest['host_permissions'] = ['http://127.0.0.1/*']
     core = (ROOT/'cleaner-core.js').read_text().replace("['www.youtube.com', 'youtube.com']", "['www.youtube.com', 'youtube.com', '127.0.0.1']")
     archive = io.BytesIO()
     with zipfile.ZipFile(archive, 'w') as z:
         z.writestr('manifest.json',json.dumps(manifest))
         z.writestr('cleaner-core.js',core)
         z.writestr('content.js',(ROOT/'content.js').read_text())
+        z.writestr('page-bridge.js',(ROOT/'page-bridge.js').read_text())
         z.writestr('icon.svg',(ROOT/'icon.svg').read_text())
         z.writestr('probe.js',PROBE)
     # Path-based installation also works with Firefox 128's older Marionette API.

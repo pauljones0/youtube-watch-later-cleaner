@@ -1,5 +1,6 @@
 *.zip
 *.xpi
+youtube-watch-later-cleaner-firefox.xpi
 .claude/
 
 # Local tooling and generated caches

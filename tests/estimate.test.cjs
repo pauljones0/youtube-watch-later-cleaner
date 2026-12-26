@@ -14,7 +14,7 @@ function harness() {
     window: { ytcfg: { data_: config }, addEventListener() {} },
     document: { cookie: 'SAPISID=test', addEventListener() {} },
     browser: {
-      runtime: { getManifest: () => ({ version: '3.2.0' }), sendMessage: async () => {},
+      runtime: { getManifest: () => ({ version: '3.3.0' }), sendMessage: async () => {},
         onMessage: { addListener(fn) { listener = fn; } } },
       storage: { local: { get: async () => ({}), set: async () => {} } }
     } });

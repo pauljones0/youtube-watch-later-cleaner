@@ -1,6 +1,8 @@
 # YouTube Watch Later Cleaner
 
-A Firefox extension that removes videos from your YouTube Watch Later playlist, in batches of up to 100. Rules cover watch progress, age, retention of the newest entries, and case-insensitive title/channel matching.
+A Chrome and Firefox extension that removes videos from your YouTube Watch Later playlist, in batches of up to 100. Rules cover watch progress, age, retention of the newest entries, and case-insensitive title/channel matching.
+
+One Manifest V3 codebase runs in both browsers. Chrome uses the `chrome.*` extension APIs; Firefox uses `browser.*`. A small MAIN-world bridge reads YouTube page data that isolated content scripts cannot see.
 
 ## Using it
 
@@ -21,26 +23,62 @@ If YouTube rejects batch deletion, the extension can use identified Watch Later 
 
 Preview counts are fetched for the current page and rechecked when cleaning starts. No account-independent histogram is cached. Recent run diagnostics remain available after refresh through the bug-report button; it copies diagnostics and opens an email draft for you to review and send.
 
+The popup **Leave a review** link opens the Mozilla Add-ons listing in Firefox. In Chrome it currently opens this GitHub repository until a Chrome Web Store listing URL is available.
+
 ## Install
 
-Requires Firefox 128 or later. For local development:
+### Firefox
+
+Requires Firefox 128 or later.
+
+Published builds: [Firefox Add-ons listing](https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/). Local changes in this repository are not automatically published.
+
+For local development:
 
 1. Download or clone this repository.
 2. Open `about:debugging` → This Firefox → Load Temporary Add-on.
 3. Select `manifest.json`.
 
-The [Firefox Add-ons listing](https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/) contains the published version; local changes here are not automatically published.
+### Chrome
+
+Requires Chrome 111 or later (Manifest V3, `scripting`, and MAIN-world content scripts).
+
+There is not yet a published Chrome Web Store listing for this extension. Until that listing exists, install a local build:
+
+1. Download or clone this repository.
+2. Open `chrome://extensions`.
+3. Enable **Developer mode**.
+4. Choose **Load unpacked** and select this repository folder, or unzip `youtube-watch-later-cleaner-chrome.zip` and load that folder.
+
+After the Chrome Web Store listing is published, install from that listing instead of a local unpacked build.
+
+## Privacy
+
+The extension is local-only: no analytics, no developer telemetry, and no data collection. Playlist reads and removals go to YouTube in the signed-in tab you already opened. Settings and last-run diagnostics stay in extension storage on your device. See [PRIVACY.md](PRIVACY.md).
+
+Firefox packages declare `data_collection_permissions: none`. The Chrome Web Store privacy disclosure should match the same local-only behavior.
 
 ## Development and packaging
 
-Use Node.js 22 or later. There are no npm dependencies to install.
+Use Node.js 22 or later. There are no npm dependencies to install. Packaging also needs `zip` or Python 3.
+
+PNG icons (`16`, `32`, `48`, and `128`) are committed under `icons/` and were generated from `icon.svg`. To regenerate them, run Chrome or Chromium:
+
+```sh
+node render-icons.mjs
+```
 
 ```sh
 npm test
 ./package.sh
 ```
 
-The package script works from any directory, regenerates the standalone console script, and creates `youtube-watch-later-cleaner.xpi`. Signing/publishing is a separate step. GitHub tag releases run regression tests and the same packaging script.
+`npm test` runs the Node regression suite, including Manifest V3 compatibility and packaging checks. `./package.sh` works from any directory, regenerates the standalone console script, and creates:
+
+- `youtube-watch-later-cleaner-chrome.zip` for Chrome Web Store upload
+- `youtube-watch-later-cleaner.xpi` for Firefox AMO upload
+
+The Chrome archive uses the shared Manifest V3 file with Firefox-only `browser_specific_settings` removed. The Firefox archive keeps the gecko ID, minimum version, and no-data-collection declaration. Signing and store publication are separate steps. GitHub tag releases run regression tests and attach both packages.
 
 ```sh
 # Optional real Firefox integration tests; Python requests and geckodriver required.
@@ -51,18 +89,32 @@ python3 tests/firefox_test.py
 
 The Firefox tests install a temporary extension in an isolated profile against a local fixture. They do not access or modify a real YouTube account.
 
+```sh
+# Optional real Chrome integration test; uses the system Chrome binary.
+node tests/chrome_test.mjs
+```
+
+The Chrome test loads a temporary unpacked Manifest V3 build against the same kind of local fixture.
+
 ## Standalone console script
 
 `node build.mjs` generates `removeWatchLater.js` from the same engine and page adapter as the extension. Paste it in the browser console on Watch Later to remove everything (the generated script carries an explicit delete-all confirmation). Stop with `WatchLaterCleaner.stop()` or the on-page button. A filtered run can be started with `WatchLaterCleaner.start(80)`; `WatchLaterCleaner.start()` alone defaults to 90%, and `start(0)` without confirmation is rejected. `WatchLaterCleaner.start(90, { oldestCount: 4900 })` applies and verifies **Date added (oldest)** ordering, removes the first 4,900 entries, and ignores the watched threshold. Use `{ rule: 'keepNewest', keepNewestCount: 100 }` to retain the newest 100 instead, or `{ rule: 'match', titlePattern: 'review|unboxing', channelPattern: '^Tech' }` for case-insensitive JavaScript regex matching.
+
+The console script runs in the page world, so it talks to YouTube directly and does not need the extension bridge.
 
 ## Code layout
 
 | File | Responsibility |
 | --- | --- |
 | `cleaner-core.js` | Account identity, API parsing, complete scans, deletion verification, run lifecycle |
-| `content.js` | Firefox/page transport, conservative UI fallback, overlay, messaging and durable diagnostics |
+| `page-bridge.js` | MAIN-world access to YouTube config, `fetch`, and playlist/menu metadata |
+| `content.js` | Isolated-world adapter, conservative UI fallback, overlay, messaging and durable diagnostics |
 | `popup.js`, `popup.html` | Removal-rule settings, live preview, acknowledged commands and tab-scoped state |
+| `manifest.json` | Shared Manifest V3 declaration for Chrome and Firefox |
+| `icons/` | PNG icons generated from `icon.svg` |
 | `build.mjs` | Generate the standalone script without maintaining a second removal implementation |
+| `package.sh` | Build Chrome `.zip` and Firefox `.xpi` packages |
+| `PRIVACY.md` | Local-only privacy policy |
 | `tests/` | Regression tests and real Firefox fixture tests |
 | `review/REVIEW.md` | Historical v2.4 findings |
 | `review/ITERATIVE-FIXES.md` | Historical v2.4 review, fixes and validation |

@@ -58,7 +58,7 @@ test('an initial status snapshot cannot overwrite a newer running event', async 
     const running={...idle,phase:'removing',running:true,runId:1,message:'Removing…'};
     const context=vm.createContext({WLCCore:C,console,navigator:{},setTimeout(){},clearTimeout(){},window:{addEventListener(){}},
       document:{getElementById:el,addEventListener(e,fn){ready=fn}},
-      browser:{storage:{local:{get:async()=>({}),set:async()=>{}}},runtime:{onMessage:{addListener(fn){receive=fn}}},tabs:{
+      browser:{storage:{local:{get:async()=>({}),set:async()=>{}}},runtime:{getURL:path=>`moz-extension://test/${path}`,onMessage:{addListener(fn){receive=fn}}},tabs:{
         query:async()=>[{id:1,url:'https://www.youtube.com/playlist?list=WL'}],onUpdated:{addListener(){}},onActivated:{addListener(){}},
         sendMessage:async(id,m)=>m.command==='status'?new Promise(r=>releaseStatus=r):{ok:true}}}});
     vm.runInContext(fs.readFileSync(require.resolve('../popup.js'),'utf8'),context);
