@@ -4,8 +4,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   const C = globalThis.WLCCore, $ = id => document.getElementById(id);
   const REVIEW_URLS = {
     firefox: 'https://addons.mozilla.org/firefox/addon/youtube-watch-later-cleaner/',
-    // Replace with the published Chrome Web Store listing URL after the first upload.
-    chrome: 'https://github.com/pauljones0/youtube-watch-later-cleaner'
+    // Fixed store ID: unpacked development builds get a different random extension ID.
+    chrome: 'https://chromewebstore.google.com/detail/phonbnjiejmlghiaehdljknghcdccgam/reviews'
   };
   function reviewUrl() {
     try {

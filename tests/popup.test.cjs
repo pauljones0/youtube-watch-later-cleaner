@@ -10,7 +10,7 @@ async function popup({ reject = false, threshold = 80, statusReply, estimateRepl
   const context = vm.createContext({ WLCCore: C, console, navigator: {}, clearTimeout() {}, setTimeout(fn, ms) { timers.push({ fn, ms }); return timers.length; },
     window: { addEventListener() {} }, document: { getElementById: element, addEventListener(event, fn) { ready = fn; } },
     browser: { storage: { local: { get: async () => storedResult, set: async () => {} } },
-      runtime: { getManifest: () => ({ version: '3.3.0' }), getURL: path => `moz-extension://test/${path}`, onMessage: { addListener(fn) { receive = fn; } } },
+      runtime: { getManifest: () => ({ version: '3.3.1' }), getURL: path => `moz-extension://test/${path}`, onMessage: { addListener(fn) { receive = fn; } } },
       tabs: { onUpdated: { addListener(fn) { refresh = () => fn(1, { status: 'complete' }); } }, onActivated: { addListener() {} },
         query: async () => [{ id: 1, url: 'https://www.youtube.com/playlist?list=WL' }],
         create: async ({ url }) => { sent.push({ command: 'createTab', url }); },
@@ -213,7 +213,7 @@ test('Chrome popup APIs boot without the Firefox browser namespace', async () =>
   const context = vm.createContext({ WLCCore: C, console, navigator: { userAgent: 'Chrome' }, clearTimeout() {}, setTimeout() { return 1; },
     window: { addEventListener() {} }, document: { getElementById: element, addEventListener(event, fn) { ready = fn; } },
     chrome: { storage: { local: { get: async () => ({}), set: async () => {} } },
-      runtime: { getManifest: () => ({ version: '3.3.0' }), getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener() {} } },
+      runtime: { getManifest: () => ({ version: '3.3.1' }), getURL: path => `chrome-extension://test/${path}`, onMessage: { addListener() {} } },
       tabs: { onUpdated: { addListener() {} }, onActivated: { addListener() {} },
         query: async () => [{ id: 1, url: 'https://www.youtube.com/playlist?list=WL' }],
         sendMessage: async () => ({ documentId: 'doc1', revision: 0, phase: 'idle', running: false, count: 0, observed: 0 }),
@@ -221,7 +221,7 @@ test('Chrome popup APIs boot without the Firefox browser namespace', async () =>
   vm.runInContext(fs.readFileSync(require.resolve('../popup.js'), 'utf8'), context);
   await ready();
   await elements.reviewLink.listeners.click({ preventDefault() {} });
-  assert.equal(created[0], 'https://github.com/pauljones0/youtube-watch-later-cleaner');
+  assert.equal(created[0], 'https://chromewebstore.google.com/detail/phonbnjiejmlghiaehdljknghcdccgam/reviews');
   assert.equal(elements.actionButton.textContent, 'Start Cleaning');
 });
 test('preview failures remain visible instead of reverting to generic help', async () => {

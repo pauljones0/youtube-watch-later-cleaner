@@ -23,7 +23,7 @@ If YouTube rejects batch deletion, the extension can use identified Watch Later 
 
 Preview counts are fetched for the current page and rechecked when cleaning starts. No account-independent histogram is cached. Recent run diagnostics remain available after refresh through the bug-report button; it copies diagnostics and opens an email draft for you to review and send.
 
-The popup **Leave a review** link opens the Mozilla Add-ons listing in Firefox. In Chrome it currently opens this GitHub repository until a Chrome Web Store listing URL is available.
+The popup **Leave a review** link opens the Mozilla Add-ons listing in Firefox. In Chrome it opens the [Chrome Web Store reviews page](https://chromewebstore.google.com/detail/phonbnjiejmlghiaehdljknghcdccgam/reviews).
 
 ## Install
 
@@ -43,14 +43,14 @@ For local development:
 
 Requires Chrome 111 or later (Manifest V3, `scripting`, and MAIN-world content scripts).
 
-There is not yet a published Chrome Web Store listing for this extension. Until that listing exists, install a local build:
+Chrome Web Store listing: [YouTube Watch Later Cleaner](https://chromewebstore.google.com/detail/phonbnjiejmlghiaehdljknghcdccgam). Local changes in this repository are not automatically published.
+
+For local development:
 
 1. Download or clone this repository.
 2. Open `chrome://extensions`.
 3. Enable **Developer mode**.
 4. Choose **Load unpacked** and select this repository folder, or unzip `youtube-watch-later-cleaner-chrome.zip` and load that folder.
-
-After the Chrome Web Store listing is published, install from that listing instead of a local unpacked build.
 
 ## Privacy
 
