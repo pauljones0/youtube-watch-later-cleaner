@@ -10,7 +10,7 @@ const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 test('manifest is Manifest V3 and declares both Chrome and Firefox support', () => {
   const manifest = JSON.parse(read('manifest.json'));
   assert.equal(manifest.manifest_version, 3);
-  assert.equal(manifest.version, '3.3.0');
+  assert.equal(manifest.version, '3.3.1');
   assert.equal(JSON.parse(read('package.json')).version, manifest.version);
   assert.ok(manifest.action?.default_popup);
   assert.equal(manifest.browser_action, undefined);
@@ -46,8 +46,11 @@ test('production sources no longer use MV2 or Firefox-only page APIs', () => {
 test('popup review links distinguish Firefox from Chrome', () => {
   const source = read('popup.js');
   assert.match(source, /addons\.mozilla\.org\/firefox\/addon\/youtube-watch-later-cleaner/);
+  assert.match(source, /chromewebstore\.google\.com\/detail\/phonbnjiejmlghiaehdljknghcdccgam\/reviews/);
   assert.match(source, /moz-extension:/);
   assert.match(source, /REVIEW_URLS\.chrome/);
+  assert.equal(source.includes('chrome.runtime.id'), false);
+  assert.equal(source.includes('github.com/pauljones0/youtube-watch-later-cleaner'), false);
 });
 
 test('privacy policy describes local-only behavior', () => {
